@@ -1,0 +1,217 @@
+/* global process */
+import { chromium } from 'playwright'
+import assert from 'node:assert/strict'
+
+// Run the local Vite server first. Uses installed Chrome; no browser download is needed.
+const browser = await chromium.launch({ headless: true, channel: 'chrome' })
+try {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+  const errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  await page.addInitScript(() => { HTMLCanvasElement.prototype.requestPointerLock = undefined })
+  await page.goto(process.env.SNOWDAY_URL ?? 'http://localhost:5174/')
+  await page.getByRole('button', { name: 'Let’s play' }).click()
+  await page.getByRole('button', { name: 'Disable auto-fire' }).waitFor()
+  await page.keyboard.press('KeyF')
+  await page.getByRole('button', { name: 'Enable auto-fire' }).waitFor()
+  assert.equal(await page.getByRole('meter', { name: 'Weapon heat' }).getAttribute('aria-valuenow'), '0')
+  await page.getByRole('button', { name: 'Equip Snowball cannon', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: 'Equip Snowball cannon', exact: true }).getAttribute('aria-pressed'), 'true')
+  const canvasBounds = await page.locator('canvas').boundingBox()
+  await page.mouse.move(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2)
+  await page.mouse.wheel(0, 120)
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snowball"]')?.getAttribute('aria-pressed') === 'true')
+  await page.waitForTimeout(190)
+  await page.mouse.wheel(0, -120)
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snowball cannon"]')?.getAttribute('aria-pressed') === 'true')
+  await page.mouse.click(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2, { button: 'middle' })
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snowball"]')?.getAttribute('aria-pressed') === 'true')
+  await page.keyboard.press('KeyE')
+  assert.equal(await page.getByRole('button', { name: 'Lower trash can lid shield' }).getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('KeyE')
+  await page.keyboard.press('Escape')
+  await page.getByRole('dialog', { name: 'Pick your next snow day.' }).waitFor()
+  assert.equal(await page.locator('.level-card').count(), 8)
+  assert.equal(await page.locator('.level-card.unbeaten').count(), 8)
+  await page.getByRole('button', { name: 'Resume level 1', exact: true }).click()
+  await page.keyboard.press('KeyP')
+  await page.waitForSelector('.mode-paused')
+
+  const checks = await page.evaluate(async () => {
+    const { SnowGame } = await import('/src/game.ts')
+    const { frostRequired, MONSTER_TYPES } = await import('/src/rules.ts')
+    const { COVER } = await import('/src/arena.ts')
+    const canvas = document.createElement('canvas')
+    canvas.style.cssText = 'width:1000px;height:700px;position:fixed;left:-9999px'
+    document.body.append(canvas)
+    let sawOverheat = false
+    const game = new SnowGame(canvas, state => { sawOverheat ||= state.overheated })
+    cancelAnimationFrame(game.frame)
+    game.lockMouse = () => {}
+    const checks = {}
+    const step = duration => { for (let i = 0; i < duration / .016; i++) { game.time += .016; game.update(.016) } }
+    const prepare = (level, distance = 12) => {
+      game.resetLevel(level); game.state.autoFire = false
+      game.monsters.forEach((monster, i) => {
+        monster.homeX = monster.x = 100 + i * 5; monster.homeZ = monster.z = 10; monster.nextAttack = Infinity
+      })
+      const target = game.monsters[0]
+      target.homeX = target.x = 0; target.homeZ = target.z = distance
+      game.camera.pitch = (game.monsterCenter(target).y - 1.65) / distance * game.focal
+      return target
+    }
+
+    // Original bug: an aimed-at monster at 24m received no frost and the hose never fired.
+    let target = prepare(2, 24)
+    game.selectWeapon('unlock-2'); game.state.autoFire = true
+    step(.24)
+    checks.hoseDamagesAt24m = target.hits > 0 && game.beams.length > 0 && target.slowUntil > game.elapsed
+    step(.6)
+    checks.hoseFreezesAt24m = target.frozen
+    target = prepare(2, 36)
+    game.camera.x = target.homeX = target.x = 8
+    game.selectWeapon('unlock-2'); game.state.autoFire = true; step(.1)
+    checks.hoseExplainsOutOfRange = target.hits === 0 && game.state.outOfRange
+
+    target = prepare(1, 14)
+    target.homeX = target.x = Math.tan(Math.PI / 18) * 14
+    game.state.autoFire = true; step(.6)
+    checks.noWideAutoAim = target.hits === 0 && game.lastShot === -10
+    game.camera.yaw = Math.atan2(target.x, target.z)
+    game.camera.pitch = (game.monsterCenter(target).y - 1.65) / Math.hypot(target.x, target.z) * game.focal
+    step(.8)
+    checks.aimedAutoFireWorks = target.hits > 0
+
+    prepare(6)
+    game.selectWeapon('unlock-6'); game.camera.yaw = Math.PI; game.camera.pitch = 0
+    game.setFiring(true); step(3.3); game.setFiring(false)
+    checks.heavyGearOverheats = sawOverheat && game.state.overheated && game.state.heat <= 100
+    const heatBeforeSwitch = game.state.heat
+    game.selectWeapon('flurry')
+    checks.switchDoesNotResetHeat = game.state.heat === heatBeforeSwitch
+    game.selectWeapon('snowball')
+    const before = game.balls.length
+    game.throwSnowball()
+    checks.snowballsWorkWhileCooling = game.balls.length === before + 1
+    step(6)
+    checks.heatRecovers = !game.state.overheated && game.state.heat === 0
+
+    prepare(1)
+    const shieldShot = (front = true, damage = 1) => ({ x: 0, y: 1.1, z: front ? 5 : -5, vx: 0, vy: 0, vz: front ? -400 : 400, gravity: 0, life: 2, owner: 'monster', damage, radius: .14, splash: 0 })
+    game.camera.pitch = 0; game.toggleShield()
+    game.balls.push(shieldShot()); step(.016)
+    checks.lidBlocksFrontalHit = game.state.hearts === 5 && game.state.shieldEnergy < 100
+    const shieldHeat = game.state.heat, shotsBeforeShield = game.balls.length
+    game.throwSnowball()
+    checks.raisedLidPreventsFiring = game.balls.length === shotsBeforeShield && game.state.heat === shieldHeat
+    game.balls.push(shieldShot(false)); step(.016)
+    checks.lidDoesNotBlockRearHits = game.state.hearts === 4
+    prepare(1); game.camera.pitch = 0; game.toggleShield()
+    for (let i = 0; i < 4; i++) { game.balls.push(shieldShot()); step(.016) }
+    checks.lidCanExhaust = game.state.shieldBroken && !game.state.shieldRaised && game.state.shieldEnergy === 0 && game.state.hearts === 5
+    step(4)
+    checks.lidRecharges = !game.state.shieldBroken && game.state.shieldEnergy >= 30
+
+    prepare(1); game.keys.add('KeyW'); game.setFiring(true); game.toggleShield()
+    const mapZ = game.camera.z, mapSeconds = game.state.seconds
+    game.showLevels(); step(.5)
+    checks.levelMapPausesRun = game.state.mode === 'levels' && game.state.canResume && game.camera.z === mapZ && game.state.seconds === mapSeconds && !game.state.shieldRaised
+    game.resume()
+    checks.levelMapCanResume = game.state.mode === 'playing'
+    game.showLevels(); game.returnHome()
+    checks.canLeaveLevel = game.state.mode === 'ready' && !game.state.canResume && game.state.shieldEnergy === 100
+
+    // Fire a missile that crosses the wall and player within a single simulation frame.
+    const fort = COVER[0], fortX = (fort.min.x + fort.max.x) / 2
+    prepare(1); game.camera.x = fortX; game.camera.z = 2.5
+    const incoming = x => ({ x, y: 1.1, z: 8, vx: 0, vy: 0, vz: -400, gravity: 0, life: 2, owner: 'monster', damage: 1, radius: .14, splash: 0 })
+    game.balls.push(incoming(fortX)); step(.016)
+    checks.fortBlocksFastEnemyShot = game.state.hearts === 5 && game.balls.length === 0
+    prepare(1); game.camera.x = fort.max.x + .9; game.camera.z = 2.5
+    game.balls.push(incoming(game.camera.x)); step(.016)
+    checks.exposedPlayerStillGetsHit = game.state.hearts === 4
+    target = prepare(1, 6.3); target.homeX = target.x = fortX
+    game.camera.x = fortX; game.camera.z = 2.5; game.camera.pitch = 0
+    checks.noAutoAimThroughCover = game.assistedTarget() === null
+    game.selectWeapon('cannon'); game.throwSnowball(); step(.25)
+    checks.fortBlocksShotsAndSplash = target.hits === 0 && game.balls.length === 0
+    prepare(1); game.camera.x = fortX; game.camera.z = 2.5
+    game.keys.add('KeyW'); step(1); game.keys.clear()
+    checks.fortIsSolid = game.camera.z <= fort.min.z - .29
+    game.keys.add('KeyA'); step(1); game.keys.clear()
+    game.keys.add('KeyW'); step(1); game.keys.clear()
+    checks.playerCanDodgeAroundFort = game.camera.z > fort.max.z && game.camera.x < fort.min.x
+
+    game.resetLevel(4); game.state.autoFire = false
+    game.monsters.forEach(monster => { monster.nextAttack = Infinity })
+    const baron = game.monsters.find(monster => monster.kind === 'boss-yeti')
+    checks.midpointBoss = !!baron && game.state.boss.name === 'Baron Brr'
+    game.hit(baron, 8)
+    checks.bossArmor = baron.hits > 0 && baron.hits < 8
+    baron.hits = frostRequired(4, baron.kind) / 2
+    game.balls = []; game.monsterThrow(baron); game.emit()
+    checks.bossSecondPhase = game.state.boss.phase === 2 && game.balls.length === MONSTER_TYPES[baron.kind].pellets + 2
+
+    game.resetLevel(8); game.state.autoFire = false
+    const queen = game.monsters.find(monster => monster.kind === 'boss-wizard')
+    checks.finalBoss = !!queen && game.state.boss.name === 'Queen Flurry'
+    game.monsters.forEach(monster => game.hit(monster, 100000))
+    checks.campaignCanFinish = game.state.mode === 'won' && game.state.frozen === game.state.total
+    game.nextRound()
+    checks.noNinthLevel = game.state.round === 8 && game.state.mode === 'won'
+    game.restartCampaign()
+    checks.replayResetsCampaign = game.state.round === 1 && game.state.score === 0 && game.state.hearts === 5 && game.state.weapon === 'snowball' && !game.state.boss
+    game.destroy(); canvas.remove()
+    return checks
+  })
+  for (const [name, passed] of Object.entries(checks)) assert.equal(passed, true, name)
+
+  // Completion unlocks the next level and survives a real reload of the application.
+  const progressPage = await browser.newPage({ viewport: { width: 1200, height: 900 } })
+  await progressPage.goto(process.env.SNOWDAY_URL ?? 'http://localhost:5174/')
+  await progressPage.evaluate(async () => {
+    const { SnowGame } = await import('/src/game.ts')
+    const canvas = document.createElement('canvas'); canvas.style.cssText = 'width:600px;height:400px'; document.body.append(canvas)
+    const game = new SnowGame(canvas, () => {}); cancelAnimationFrame(game.frame); game.lockMouse = () => {}
+    game.resetLevel(1); game.monsters.forEach(monster => game.hit(monster, 100000)); game.destroy(); canvas.remove()
+  })
+  await progressPage.reload()
+  await progressPage.getByRole('button', { name: 'Choose a level', exact: true }).click()
+  const replay = progressPage.getByRole('button', { name: 'Play level 1: Frosty Forest', exact: true })
+  const nextLevel = progressPage.getByRole('button', { name: 'Play level 2: Peppermint Village', exact: true })
+  assert.equal(await replay.getAttribute('data-completed'), 'true')
+  assert.equal(await nextLevel.getAttribute('data-completed'), 'false')
+  assert.equal(await nextLevel.isEnabled(), true)
+  assert.equal(await progressPage.getByRole('button', { name: 'Level 3: Aurora Lake (locked)', exact: true }).isDisabled(), true)
+  await nextLevel.click()
+  await progressPage.keyboard.press('Escape')
+  await progressPage.getByRole('button', { name: 'Leave level & go home', exact: true }).click()
+  await progressPage.getByRole('button', { name: 'Play level 2', exact: true }).waitFor()
+
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+  mobile.on('pageerror', error => errors.push(error.message))
+  await mobile.goto(process.env.SNOWDAY_URL ?? 'http://localhost:5174/')
+  await mobile.getByRole('button', { name: 'Let’s play' }).tap()
+  await mobile.getByRole('button', { name: 'Disable auto-fire' }).tap()
+  await mobile.getByRole('button', { name: 'Equip Snowball cannon', exact: true }).tap()
+  await mobile.getByRole('button', { name: 'Next weapon', exact: true }).tap()
+  assert.equal(await mobile.getByRole('button', { name: 'Equip Snowball', exact: true }).getAttribute('aria-pressed'), 'true')
+  await mobile.getByRole('button', { name: 'Raise trash can lid shield', exact: true }).tap()
+  assert.equal(await mobile.getByRole('button', { name: 'Lower trash can lid shield', exact: true }).getAttribute('aria-pressed'), 'true')
+  assert.equal(await mobile.getByRole('meter', { name: 'Weapon heat' }).isVisible(), true)
+  assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+  await mobile.getByRole('button', { name: 'Open level map' }).tap()
+  await mobile.getByRole('dialog', { name: 'Pick your next snow day.' }).waitFor()
+  assert.equal(await mobile.locator('.level-card').count(), 8)
+  await mobile.getByRole('button', { name: 'Leave level & go home' }).tap()
+  const capturedMousePage = await browser.newPage({ viewport: { width: 1200, height: 900 } })
+  await capturedMousePage.goto(process.env.SNOWDAY_URL ?? 'http://localhost:5174/')
+  await capturedMousePage.getByRole('button', { name: 'Let’s play' }).click()
+  await capturedMousePage.waitForFunction(() => document.pointerLockElement instanceof HTMLCanvasElement)
+  await capturedMousePage.keyboard.press('Escape')
+  await capturedMousePage.getByRole('dialog', { name: 'Pick your next snow day.' }).waitFor()
+  assert.equal(await capturedMousePage.evaluate(() => document.pointerLockElement === null), true)
+  await capturedMousePage.getByRole('button', { name: 'Leave level & go home' }).click()
+  assert.deepEqual(errors, [])
+  console.log(JSON.stringify({ checks, desktop: 'passed', mobile: 'passed', browserErrors: errors }, null, 2))
+} finally { await browser.close() }
