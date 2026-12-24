@@ -73,4 +73,19 @@ Browser regressions exercise actual game simulation for the hose’s range and d
 
 ## Hosting
 
-This is a static application. `npm run build` generates the `dist` directory for hosting. Firebase Hosting can serve it at a `web.app` URL. GitHub Pages also works; repository-subpath deployments need Vite’s `base` configured for that repository path. No backend is required for the current game.
+Public game: **https://stephenzee.github.io/snowball-fight/**
+
+Pushing to `main` runs `.github/workflows/pages.yml`: dependency installation, lint, unit tests, browser regressions, a production build, and desktop/mobile checks of the built site. GitHub Pages publishes only after the checks pass. The workflow also supports manual runs from the Actions tab.
+
+Production builds use the `/snowball-fight/` base path. Local development stays at `http://localhost:5174/`. To preview and check the production build locally:
+
+```sh
+npm run build
+npm run preview -- --host localhost --port 4173
+# In another terminal:
+npm run test:site
+```
+
+The preview URL is `http://localhost:4173/snowball-fight/`. Set `SNOWDAY_SITE_URL` to check another deployed URL. Browser checks use installed Google Chrome locally; CI installs Chromium and sets `PLAYWRIGHT_CHANNEL=chromium`.
+
+This is a static application; no backend or running laptop is required. Progress is saved separately in each browser and origin.

@@ -59,7 +59,7 @@ export default function App() {
 
   return <main className="app">
     <header className="site-header">
-      <a className="brand" href="/" aria-label="Snowday home"><span className="brand-icon"><Snowflake size={29} /></span><span>snowday<span className="brand-dot">®</span></span></a>
+      <a className="brand" href={import.meta.env.BASE_URL} aria-label="Snowday home"><span className="brand-icon"><Snowflake size={29} /></span><span>snowday<span className="brand-dot">®</span></span></a>
       <div className="club-name">THE MONSTER FREEZE CLUB<span>Est. this winter. Open to everyone.</span></div>
       <div className="header-note"><button className="levels-header-button" aria-label="Open level map" onClick={() => { setHelp(false); engine.current?.showLevels() }}>Level map <span>{state.completedLevels.length}/8</span></button><span className="friendly-note"><span className="status-dot" />Playful monsters. Real snowballs.</span></div>
     </header>

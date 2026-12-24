@@ -3,7 +3,7 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 
 // Run the local Vite server first. Uses installed Chrome; no browser download is needed.
-const browser = await chromium.launch({ headless: true, channel: 'chrome' })
+const browser = await chromium.launch({ headless: true, channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' })
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
   const errors = []
