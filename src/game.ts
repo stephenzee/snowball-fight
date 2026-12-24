@@ -1,6 +1,6 @@
 import { aimedVelocity, movementVector, segmentBoxHit, segmentHitsSphere, segmentSphereHit } from './physics'
 import type { Vec3 } from './physics'
-import { COVER } from './arena'
+import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from './arena'
 import type { Cover } from './arena'
 import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HEAT_CAPACITY, HEAT_GAIN_SCALE, HEAT_RECOVERY, HOSE_RANGE, LEVEL_COUNT, levelRules, MONSTER_TYPES, OVERHEAT_RECOVER_AT, splashDamage, unlockedWeapon, weaponsForLevel } from './rules'
 import type { MonsterKind, WeaponId } from './rules'
@@ -84,9 +84,10 @@ export class SnowGame {
     if (this.state.round > 1) this.state.weapon = unlockedWeapon(this.state.round).id
     let seed = 42
     const random = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646 }
-    for (let i = 0; i < 180; i++) {
-      const x = (random() - .5) * 100, z = random() * 130 - 40
-      if (Math.abs(x) > 9 || z > 42 || z < -9) this.trees.push({ x, z, size: 1.8 + random() * 3.3, shade: random() })
+    for (let i = 0; i < 230; i++) {
+      const x = (random() - .5) * 130, z = random() * 165 - 60
+      const clearing = z < 2 ? Math.abs(x) < 24 && z > -49 : Math.abs(x) < 9 && z < 42
+      if (!clearing) this.trees.push({ x, z, size: 1.8 + random() * 3.3, shade: random() })
     }
     this.spawnMonsters()
     this.resizeObserver = new ResizeObserver(() => this.resize())
@@ -380,10 +381,15 @@ export class SnowGame {
 
   private movePlayer(x: number, z: number) {
     for (const [axis, amount] of [['x', x], ['z', z]] as const) {
-      const from = { x: this.camera.x, y: .8, z: this.camera.z }, to = { ...from, [axis]: from[axis] + amount }
-      const contact = this.coverContact(from, to, .3)
+      const from = { x: this.camera.x, y: 0, z: this.camera.z }, to = { ...from, [axis]: from[axis] + amount }
+      let contact: number | null = null
+      for (const cover of COVER) {
+        const playerBox = { min: { x: cover.min.x - .3, y: cover.min.y - 1.7, z: cover.min.z - .3 }, max: { x: cover.max.x + .3, y: cover.max.y, z: cover.max.z + .3 } }
+        const hit = segmentBoxHit(from, to, playerBox)
+        if (hit !== null && (contact === null || hit < contact)) contact = hit
+      }
       const travel = contact === null ? 1 : Math.max(0, contact - .001)
-      this.camera[axis] = clamp(from[axis] + amount * travel, axis === 'x' ? -18 : -12, axis === 'x' ? 18 : 40)
+      this.camera[axis] = clamp(from[axis] + amount * travel, axis === 'x' ? ARENA_BOUNDS.minX : ARENA_BOUNDS.minZ, axis === 'x' ? ARENA_BOUNDS.maxX : ARENA_BOUNDS.maxZ)
     }
   }
 
@@ -440,7 +446,7 @@ export class SnowGame {
       const angle = (i - (count - 1) / 2) * .15
       this.balls.push({ x: monster.x, y: height, z: monster.z, vx: (dx * Math.cos(angle) + dz * Math.sin(angle)) / distance * speed,
         vz: (dz * Math.cos(angle) - dx * Math.sin(angle)) / distance * speed, vy: (1.1 - height) / flight + .5 * gravity * flight,
-        gravity, life: Math.min(9, flight + 1), owner: 'monster', damage: type.damage, radius: heavy ? .29 : .14, splash: 0 })
+        gravity, life: Math.min(18, flight + 1), owner: 'monster', damage: type.damage, radius: heavy ? .29 : .14, splash: 0 })
     }
     monster.nextAttack = this.elapsed + rules.attackInterval * type.attack * (phaseTwo ? .6 : 1) + Math.random() * .7
   }
@@ -677,7 +683,7 @@ export class SnowGame {
     c.fillStyle = ground; c.fillRect(0, Math.max(0, horizon + 6), w, h - horizon + 20)
     // Snowbanks and a meandering path are projected in world space.
     c.save(); c.lineCap = 'round'
-    for (let i = 32; i > 1; i--) {
+    for (let i = 32; i > -26; i--) {
       const z = i * 1.8, center = Math.sin(z * .07) * 2
       const a = this.project(center - 1.9, .02, z), b = this.project(center + 1.9, .02, z)
       if (a.depth < .5) continue
@@ -696,6 +702,15 @@ export class SnowGame {
       const center = this.project((cover.min.x + cover.max.x) / 2, 0, (cover.min.z + cover.max.z) / 2)
       const reach = Math.hypot(cover.max.x - cover.min.x, cover.max.z - cover.min.z)
       if (center.depth > -reach) objects.push({ depth: center.depth, render: () => this.drawCover(cover) })
+    }
+    for (const landmark of Object.values(RETREAT_LANDMARKS)) {
+      const p = this.project(landmark.x, 5.3, landmark.z)
+      if (p.depth > 3 && p.x > 20 && p.x < w - 20) objects.push({ depth: p.depth, render: () => {
+        c.save(); c.textAlign = 'center'; c.font = '700 10px sans-serif'
+        const text = `${landmark.name.toUpperCase()} · COVER`, size = c.measureText(text).width
+        c.fillStyle = '#faffefc9'; c.beginPath(); c.roundRect(p.x - size / 2 - 10, p.y - 15, size + 20, 23, 9); c.fill()
+        c.fillStyle = '#658574'; c.fillText(text, p.x, p.y); c.restore()
+      } })
     }
     for (const [index, tree] of this.trees.entries()) {
       const p = this.project(tree.x, 0, tree.z)
@@ -796,38 +811,61 @@ export class SnowGame {
   }
 
   private drawCover(cover: Cover) {
-    const c = this.ctx, a = cover.min, b = cover.max, ice = cover.type === 'boulder'
+    const c = this.ctx, a = cover.min, b = cover.max, ice = cover.type === 'boulder', plane = cover.type === 'plane'
     const vertex = (x: number, y: number, z: number) => ({ x, y, z })
     const faces = [
-      { points: [vertex(a.x, 0, a.z), vertex(b.x, 0, a.z), vertex(b.x, b.y, a.z), vertex(a.x, b.y, a.z)], color: ice ? '#b6dce7' : '#e5f1f1' },
-      { points: [vertex(b.x, 0, b.z), vertex(a.x, 0, b.z), vertex(a.x, b.y, b.z), vertex(b.x, b.y, b.z)], color: ice ? '#a3cddf' : '#d7e9ed' },
-      { points: [vertex(a.x, 0, b.z), vertex(a.x, 0, a.z), vertex(a.x, b.y, a.z), vertex(a.x, b.y, b.z)], color: ice ? '#96c3d7' : '#c8dfe7' },
-      { points: [vertex(b.x, 0, a.z), vertex(b.x, 0, b.z), vertex(b.x, b.y, b.z), vertex(b.x, b.y, a.z)], color: ice ? '#89b9ce' : '#c1dbe3' },
+      { points: [vertex(a.x, a.y, a.z), vertex(b.x, a.y, a.z), vertex(b.x, b.y, a.z), vertex(a.x, b.y, a.z)], color: ice ? '#b6dce7' : plane ? '#dfe7df' : '#e5f1f1' },
+      { points: [vertex(b.x, a.y, b.z), vertex(a.x, a.y, b.z), vertex(a.x, b.y, b.z), vertex(b.x, b.y, b.z)], color: ice ? '#a3cddf' : plane ? '#d0dfd9' : '#d7e9ed' },
+      { points: [vertex(a.x, a.y, b.z), vertex(a.x, a.y, a.z), vertex(a.x, b.y, a.z), vertex(a.x, b.y, b.z)], color: ice ? '#96c3d7' : plane ? '#b9ceca' : '#c8dfe7' },
+      { points: [vertex(b.x, a.y, a.z), vertex(b.x, a.y, b.z), vertex(b.x, b.y, b.z), vertex(b.x, b.y, a.z)], color: ice ? '#89b9ce' : plane ? '#b0c8c2' : '#c1dbe3' },
       { points: [vertex(a.x, b.y, a.z), vertex(b.x, b.y, a.z), vertex(b.x, b.y, b.z), vertex(a.x, b.y, b.z)], color: ice ? '#e5f5f6' : '#fffef6' },
+      { points: [vertex(a.x, a.y, b.z), vertex(b.x, a.y, b.z), vertex(b.x, a.y, a.z), vertex(a.x, a.y, a.z)], color: '#b4ced1' },
     ]
     faces.sort((left, right) => {
       const depth = (face: typeof left) => face.points.reduce((sum, point) => sum + this.project(point.x, point.y, point.z).depth, 0) / 4
       return depth(right) - depth(left)
     }).forEach(face => this.worldFace(face.points, face.color))
     const frontZ = this.camera.z < (a.z + b.z) / 2 ? a.z - .01 : b.z + .01
-    if (!ice) {
+    if (cover.type === 'fort' || cover.type === 'igloo') {
       for (let row = 1; row < 4; row++) {
-        const y = b.y * row / 4
+        const y = a.y + (b.y - a.y) * row / 4
         this.worldFace([vertex(a.x, y, frontZ), vertex(b.x, y, frontZ), vertex(b.x, y + .025, frontZ), vertex(a.x, y + .025, frontZ)], '#bdd6df88')
       }
       for (let row = 0; row < 4; row++) for (let x = a.x + (row % 2 ? .45 : .9); x < b.x; x += .9) {
-        this.worldFace([vertex(x, b.y * row / 4, frontZ), vertex(x + .018, b.y * row / 4, frontZ), vertex(x + .018, b.y * (row + 1) / 4, frontZ), vertex(x, b.y * (row + 1) / 4, frontZ)], '#bdd6df70')
+        this.worldFace([vertex(x, a.y + (b.y - a.y) * row / 4, frontZ), vertex(x + .018, a.y + (b.y - a.y) * row / 4, frontZ), vertex(x + .018, a.y + (b.y - a.y) * (row + 1) / 4, frontZ), vertex(x, a.y + (b.y - a.y) * (row + 1) / 4, frontZ)], '#bdd6df70')
       }
-      const flagX = (a.x + b.x) / 2 + .5, z = (a.z + b.z) / 2
-      this.worldFace([vertex(flagX, b.y, z), vertex(flagX + .025, b.y, z), vertex(flagX + .025, b.y + .75, z), vertex(flagX, b.y + .75, z)], '#83aa96')
-      this.worldFace([vertex(flagX, b.y + .75, z), vertex(flagX + .55, b.y + .55, z), vertex(flagX, b.y + .36, z)], '#bedb91')
-    } else {
+      if (cover.type === 'fort') {
+        const flagX = (a.x + b.x) / 2 + .5, z = (a.z + b.z) / 2
+        this.worldFace([vertex(flagX, b.y, z), vertex(flagX + .025, b.y, z), vertex(flagX + .025, b.y + .75, z), vertex(flagX, b.y + .75, z)], '#83aa96')
+        this.worldFace([vertex(flagX, b.y + .75, z), vertex(flagX + .55, b.y + .55, z), vertex(flagX, b.y + .36, z)], '#bedb91')
+      }
+    } else if (ice) {
       this.worldFace([vertex(a.x + .15, b.y * .15, frontZ), vertex(a.x + .23, b.y * .15, frontZ), vertex(b.x - .3, b.y * .85, frontZ), vertex(b.x - .42, b.y * .85, frontZ)], '#eefcff8c')
+    } else if (plane) {
+      const sideX = this.camera.x < (a.x + b.x) / 2 ? a.x - .012 : b.x + .012
+      if (cover.id === 'plane-fuselage') {
+        this.worldFace([vertex(sideX, .66, a.z), vertex(sideX, .66, b.z), vertex(sideX, 1.02, b.z), vertex(sideX, 1.02, a.z)], '#78a99d')
+        for (let z = a.z + 1; z < b.z - 1; z += 1.6) this.worldFace([vertex(sideX, 1.32, z), vertex(sideX, 1.32, z + .68), vertex(sideX, 1.82, z + .68), vertex(sideX, 1.82, z)], '#7396aa')
+      } else if (cover.id === 'plane-cockpit') {
+        this.worldFace([vertex(a.x + .3, .94, frontZ), vertex(b.x - .3, .94, frontZ), vertex(b.x - .3, 1.45, frontZ), vertex(a.x + .3, 1.45, frontZ)], '#7fa5b5')
+        this.worldFace([vertex((a.x + b.x) / 2 - .03, .94, frontZ), vertex((a.x + b.x) / 2 + .03, .94, frontZ), vertex((a.x + b.x) / 2 + .03, 1.45, frontZ), vertex((a.x + b.x) / 2 - .03, 1.45, frontZ)], '#dce9df')
+      } else if (cover.id.includes('engine')) {
+        const engine = this.project((a.x + b.x) / 2, .91, frontZ)
+        if (engine.depth > .5) {
+          this.ellipse(engine.x, engine.y, engine.scale * .46, engine.scale * .46, '#809d9e')
+          this.ellipse(engine.x, engine.y, engine.scale * .34, engine.scale * .34, '#496d74')
+          this.ellipse(engine.x, engine.y, engine.scale * .11, engine.scale * .11, '#cfdfd8')
+        }
+      } else if (cover.id.includes('wing') || cover.id.includes('fin')) {
+        const stripeY = a.y + (b.y - a.y) * .38
+        this.worldFace([vertex(a.x, stripeY, frontZ), vertex(b.x, stripeY, frontZ), vertex(b.x, stripeY + (b.y - a.y) * .23, frontZ), vertex(a.x, stripeY + (b.y - a.y) * .23, frontZ)], '#84b1a4')
+      }
     }
-    const label = this.project((a.x + b.x) / 2, b.y * .53, frontZ)
-    if (label.depth > 1) {
+    const label = this.project((a.x + b.x) / 2, a.y + (b.y - a.y) * .53, frontZ)
+    const labelText = cover.label ?? (cover.type === 'fort' ? 'SNOW FORT' : ice ? 'ICE COVER' : '')
+    if (labelText && label.depth > 1) {
       c.save(); c.font = `700 ${Math.min(16, Math.max(6, label.scale * .13))}px sans-serif`; c.textAlign = 'center'; c.fillStyle = ice ? '#669aaa' : '#86a2a3'
-      c.fillText(ice ? 'ICE COVER' : 'SNOW FORT', label.x, label.y); c.restore()
+      c.fillText(labelText, label.x, label.y); c.restore()
     }
   }
 

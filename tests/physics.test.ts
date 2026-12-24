@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { aimedVelocity, segmentBoxHit, segmentHitsSphere, segmentSphereHit, movementVector } from '../src/physics.ts'
 import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HOSE_RANGE, LEVEL_COUNT, levelRules, MONSTER_TYPES, splashDamage, unlockedWeapon, weaponsForLevel, WEAPONS } from '../src/rules.ts'
 import { levelAvailable, nextUnbeatenLevel, parseCompletedLevels } from '../src/progress.ts'
+import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from '../src/arena.ts'
 
 test('a fast snowball hits a monster even when it crosses the whole target between frames', () => {
   assert.equal(segmentHitsSphere({ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 12 }, { x: 0, y: 1, z: 6 }, .8), true)
@@ -146,4 +147,21 @@ test('clearing a level unlocks the next while earlier completed levels remain re
   assert.equal(levelAvailable(4, [1, 2]), false)
   assert.equal(nextUnbeatenLevel([1, 2]), 3)
   assert.equal(nextUnbeatenLevel([1, 2, 3, 4, 5, 6, 7, 8]), 1)
+})
+
+test('the expanded arena has a deep retreat area and two solid landmarks behind the start', () => {
+  assert.ok(ARENA_BOUNDS.minZ <= -40)
+  assert.ok(ARENA_BOUNDS.maxX - ARENA_BOUNDS.minX >= 50)
+  assert.ok(RETREAT_LANDMARKS.igloo.z < -12 && RETREAT_LANDMARKS.plane.z < -12)
+  assert.ok(COVER.some(part => part.type === 'igloo'))
+  assert.ok(COVER.some(part => part.type === 'plane'))
+  assert.ok(COVER.every(part => part.min.x < part.max.x && part.min.y < part.max.y && part.min.z < part.max.z))
+})
+
+test('the broken igloo has an open entrance, a solid side wall, and an overhead roof', () => {
+  const { x, z } = RETREAT_LANDMARKS.igloo
+  const parts = COVER.filter(part => part.type === 'igloo')
+  assert.ok(parts.every(part => segmentBoxHit({ x, y: 1.1, z: z + 5 }, { x, y: 1.1, z }, part) === null))
+  assert.ok(parts.some(part => segmentBoxHit({ x: x - 8, y: 1.1, z }, { x, y: 1.1, z }, part) !== null))
+  assert.ok(parts.some(part => segmentBoxHit({ x, y: 6, z: z - 1 }, { x, y: 1.1, z: z - 1 }, part) !== null))
 })

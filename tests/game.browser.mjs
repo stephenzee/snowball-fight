@@ -40,7 +40,7 @@ try {
   const checks = await page.evaluate(async () => {
     const { SnowGame } = await import('/src/game.ts')
     const { frostRequired, MONSTER_TYPES } = await import('/src/rules.ts')
-    const { COVER } = await import('/src/arena.ts')
+    const { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } = await import('/src/arena.ts')
     const canvas = document.createElement('canvas')
     canvas.style.cssText = 'width:1000px;height:700px;position:fixed;left:-9999px'
     document.body.append(canvas)
@@ -141,6 +141,29 @@ try {
     game.keys.add('KeyA'); step(1); game.keys.clear()
     game.keys.add('KeyW'); step(1); game.keys.clear()
     checks.playerCanDodgeAroundFort = game.camera.z > fort.max.z && game.camera.x < fort.min.x
+
+    prepare(1); game.camera.x = 23; game.keys.add('KeyS'); step(13); game.keys.clear()
+    checks.deepRetreatSpace = game.camera.z === ARENA_BOUNDS.minZ && game.camera.z < -40
+    game.movePlayer(-1000, 0)
+    checks.widerRetreatSpace = game.camera.x === ARENA_BOUNDS.minX && game.camera.x < -20
+    const igloo = RETREAT_LANDMARKS.igloo
+    prepare(1); game.camera.x = igloo.x; game.camera.z = igloo.z + 5
+    game.movePlayer(0, -5)
+    checks.iglooEntranceIsWalkable = game.camera.z < igloo.z + .1
+    game.movePlayer(-20, 0)
+    checks.iglooWallIsSolid = game.camera.x > igloo.x - 3 && game.camera.x < igloo.x - 1
+    game.camera.x = igloo.x; game.camera.z = igloo.z
+    game.balls.push({ ...incoming(igloo.x - 8), x: igloo.x - 8, z: igloo.z, vx: 700, vz: 0 }); step(.016)
+    checks.iglooStopsEnemyShot = game.state.hearts === 5 && game.balls.length === 0
+    game.camera.z = igloo.z - 1
+    game.balls.push({ ...incoming(igloo.x), x: igloo.x, y: 6, z: igloo.z - 1, vx: 0, vy: -500, vz: 0 }); step(.016)
+    checks.iglooRoofStopsLob = game.state.hearts === 5 && game.balls.length === 0
+    const plane = RETREAT_LANDMARKS.plane
+    prepare(1); game.camera.x = plane.x + 3; game.camera.z = plane.z - 2
+    game.balls.push({ ...incoming(plane.x - 6), x: plane.x - 6, z: plane.z - 2, vx: 700, vz: 0 }); step(.016)
+    checks.planeStopsEnemyShot = game.state.hearts === 5 && game.balls.length === 0
+    game.camera.x = plane.x - 4; game.movePlayer(8, 0)
+    checks.planeBodyIsSolid = game.camera.x < plane.x - 1.3
 
     game.resetLevel(4); game.state.autoFire = false
     game.monsters.forEach(monster => { monster.nextAttack = Infinity })

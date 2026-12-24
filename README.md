@@ -55,6 +55,10 @@ The hose applies continuous frost and slows monsters; bosses resist most of the 
 
 Snow forts and ice blocks are solid cover. They block enemy projectiles, player shots, streams, rays, and blast damage through their surfaces. Impact bursts show where snowballs hit. They also block player movement. Strafe around the edge to peek out and shoot. Lobbed snowballs can travel over cover if their actual trajectory clears the top.
 
+The expanded clearing extends 46 metres behind the starting position, with 34 metres of extra retreat space and a wider 56-metre arena. Hold **S** to fall back. A broken igloo sits behind-left and a downed **Snow Mail** plane sits behind-right, with intermediate barricades along the retreat routes.
+
+The igloo has an open entrance, solid block walls, and a partial roof that blocks overhead shots. The plane’s fuselage, engines, wings, and tail provide solid cover. Shelters are marked when looking toward them. Monster shots remain capable of reaching the larger battlefield, so use the cover while your gear and shield recover.
+
 ## Checks
 
 ```sh

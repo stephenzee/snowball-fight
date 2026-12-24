@@ -17,6 +17,7 @@ try {
   const favicon = await page.locator('link[rel="icon"]').getAttribute('href')
   assert.equal((await page.request.get(new URL(favicon, site).href)).status(), 200)
   await page.getByRole('button', { name: 'Let’s play' }).click()
+  assert.match(await page.locator('.arena-note').innerText(), /broken igloo.*plane/i)
   await page.keyboard.press('KeyE')
   await page.getByRole('button', { name: 'Lower trash can lid shield' }).waitFor()
   await page.keyboard.press('KeyE')
