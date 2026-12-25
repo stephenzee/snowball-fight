@@ -1,8 +1,8 @@
-import { aimedVelocity, movementVector, segmentBoxHit, segmentHitsSphere, segmentSphereHit } from './physics'
+import { aimedVelocity, lobVelocity, movementVector, segmentBoxHit, segmentHitsSphere, segmentSphereHit } from './physics'
 import type { Vec3 } from './physics'
 import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from './arena'
 import type { Cover } from './arena'
-import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HEAT_CAPACITY, HEAT_GAIN_SCALE, HEAT_RECOVERY, HOSE_RANGE, LEVEL_COUNT, levelRules, MONSTER_TYPES, OVERHEAT_RECOVER_AT, splashDamage, unlockedWeapon, weaponsForLevel } from './rules'
+import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HEAT_CAPACITY, HEAT_GAIN_SCALE, HEAT_RECOVERY, HEAT_COOL_DELAY, LEVEL_COUNT, levelRules, MONSTER_TYPES, OVERHEAT_RECOVER_AT, splashDamage, upgradeForLevel, weaponsForLevel } from './rules'
 import type { MonsterKind, WeaponId } from './rules'
 import { levelAvailable, nextUnbeatenLevel, parseCompletedLevels, PROGRESS_KEY } from './progress'
 
@@ -10,6 +10,7 @@ export type GameState = {
   mode: 'ready' | 'levels' | 'playing' | 'paused' | 'won' | 'lost'; frozen: number; total: number
   score: number; seconds: number; round: number; combo: number; toast: string; muted: boolean
   hearts: number; weapon: WeaponId; cooldown: number; autoFire: boolean
+  weaponHeat: Record<WeaponId, number>
   heat: number; overheated: boolean; outOfRange: boolean
   boss: { name: string; frost: number; max: number; phase: number } | null
   completedLevels: number[]; canResume: boolean
@@ -17,7 +18,6 @@ export type GameState = {
 }
 type Monster = { kind: MonsterKind; x: number; z: number; homeX: number; homeZ: number; color: number; phase: number; hits: number; frozen: boolean; freezeTime: number; wobble: number; nextAttack: number; slowUntil: number }
 type Ball = Vec3 & { vx: number; vy: number; vz: number; life: number; owner: 'player' | 'monster'; damage: number; radius: number; splash: number; gravity: number; color?: string }
-type Beam = { from: Vec3; to: Vec3; color: string; life: number; width: number }
 type Particle = Vec3 & { vx: number; vy: number; vz: number; life: number; maxLife: number; color: string; size: number }
 type Tree = { x: number; z: number; size: number; shade: number }
 const palettes = [
@@ -35,12 +35,11 @@ export class SnowGame {
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private onChange: (state: GameState) => void
-  private state: GameState = { mode: 'ready', frozen: 0, total: 6, score: 0, seconds: 0, round: 1, combo: 0, toast: '', muted: false, hearts: 5, weapon: 'snowball', cooldown: 0, autoFire: true, heat: 0, overheated: false, outOfRange: false, boss: null, completedLevels: [], canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
+  private state: GameState = { mode: 'ready', frozen: 0, total: 6, score: 0, seconds: 0, round: 1, combo: 0, toast: '', muted: false, hearts: 5, weapon: 'rifle', cooldown: 0, autoFire: true, weaponHeat: { rifle: 0, grenade: 0 }, heat: 0, overheated: false, outOfRange: false, boss: null, completedLevels: [], canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
   private camera = { x: 0, z: 0, yaw: 0, pitch: 0 }
   private monsters: Monster[] = []
   private balls: Ball[] = []
   private particles: Particle[] = []
-  private beams: Beam[] = []
   private trees: Tree[] = []
   private keys = new Set<string>()
   private width = 1000
@@ -49,8 +48,9 @@ export class SnowGame {
   private time = 0
   private elapsed = 0
   private lastFrame = 0
-  private lastShot = -10
-  private lastHeatShot = -10
+  private shotTimes: Record<WeaponId, number> = { rifle: -10, grenade: -10 }
+  private temperatures: Record<WeaponId, number> = { rifle: 0, grenade: 0 }
+  private hotWeapons = new Set<WeaponId>()
   private lastEmit = 0
   private toastUntil = 0
   private frame = 0
@@ -64,7 +64,7 @@ export class SnowGame {
   private shieldHeld = false
   private shieldFlash = 0
   private lastShieldHit = -10
-  private previousWeapon: WeaponId = 'snowball'
+  private previousWeapon: WeaponId = 'grenade'
   private wheelAmount = 0
   private lastWheelSwitch = -1000
   private scoreAtLevelStart = 0
@@ -81,7 +81,6 @@ export class SnowGame {
     try { this.state.completedLevels = parseCompletedLevels(localStorage.getItem(PROGRESS_KEY)) } catch { /* Gameplay works with browser storage disabled. */ }
     this.state.round = nextUnbeatenLevel(this.state.completedLevels)
     this.state.total = levelRules(this.state.round).total
-    if (this.state.round > 1) this.state.weapon = unlockedWeapon(this.state.round).id
     let seed = 42
     const random = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646 }
     for (let i = 0; i < 230; i++) {
@@ -170,7 +169,7 @@ export class SnowGame {
   startLevel(level: number) {
     if (!levelAvailable(level, this.state.completedLevels)) return
     this.scoreAtLevelStart = this.state.score
-    this.state.weapon = level > 1 ? unlockedWeapon(level).id : 'snowball'
+    this.state.weapon = 'rifle'
     this.resetLevel(level)
   }
 
@@ -209,7 +208,7 @@ export class SnowGame {
   }
 
   restartCampaign() {
-    this.scoreAtLevelStart = 0; this.state.score = 0; this.state.weapon = 'snowball'
+    this.scoreAtLevelStart = 0; this.state.score = 0; this.state.weapon = 'rifle'
     this.resetLevel(1)
   }
 
@@ -222,18 +221,18 @@ export class SnowGame {
   private resetLevel(level: number, play = true) {
     const advancing = level > this.state.round
     this.state = { ...this.state, round: level, total: levelRules(level).total, frozen: 0, seconds: 0, combo: 0, toast: '', mode: play ? 'playing' : 'ready', hearts: 5, cooldown: 0, heat: 0, overheated: false, outOfRange: false, canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
-    if (!weaponsForLevel(level).some(weapon => weapon.id === this.state.weapon)) this.state.weapon = level > 1 ? unlockedWeapon(level).id : 'snowball'
-    if (advancing) { this.state.weapon = unlockedWeapon(level).id; this.state.toast = `Unlocked: ${getWeapon(this.state.weapon).name}!`; this.toastUntil = this.time + 3 }
-    this.camera = { x: 0, z: 0, yaw: 0, pitch: 0 }; this.elapsed = 0; this.balls = []; this.particles = []; this.beams = []; this.lastShot = -10; this.lastHeatShot = -10; this.lastWeaponCooldown = 0
+    if (!weaponsForLevel(level).some(weapon => weapon.id === this.state.weapon)) this.state.weapon = 'rifle'
+    if (advancing) { this.state.toast = `Upgraded: ${upgradeForLevel(level).name}!`; this.toastUntil = this.time + 3 }
+    this.camera = { x: 0, z: 0, yaw: 0, pitch: 0 }; this.elapsed = 0; this.balls = []; this.particles = []; this.shotTimes = { rifle: -10, grenade: -10 }; this.temperatures = { rifle: 0, grenade: 0 }; this.hotWeapons.clear()
     this.releaseControls(); this.invulnerableUntil = 0; this.damageFlash = 0; this.shieldFlash = 0; this.lastShieldHit = -10
-    this.previousWeapon = this.state.weapon === 'snowball' ? 'flurry' : 'snowball'; this.wheelAmount = 0
+    this.previousWeapon = this.state.weapon === 'rifle' ? 'grenade' : 'rifle'; this.wheelAmount = 0
     this.spawnMonsters(); this.emit(); if (play) { this.lockMouse(); this.sound('start') }
   }
 
   selectWeapon(weapon: WeaponId) {
     if (!weaponsForLevel(this.state.round).some(item => item.id === weapon)) return
     if (weapon !== this.state.weapon) this.previousWeapon = this.state.weapon
-    this.state.weapon = weapon; this.emit()
+    this.state.weapon = weapon; this.syncWeaponHeat(); this.emit()
     this.canvas.focus({ preventScroll: true })
   }
 
@@ -333,32 +332,49 @@ export class SnowGame {
   }
 
   throwSnowball() {
-    if (this.state.shieldRaised) return
-    const weapon = getWeapon(this.state.weapon)
-    // Use the longer of the old/new weapon cooldown to prevent switch-spamming the cannon.
-    if (this.state.mode !== 'playing' || this.time - this.lastShot < Math.max(weapon.cooldown, this.lastWeaponCooldown)) return
+    if (this.state.mode !== 'playing' || this.state.shieldRaised) return
+    const weapon = getWeapon(this.state.weapon, this.state.round)
+    if (this.time - this.shotTimes[weapon.id] < weapon.cooldown) return
+    this.syncWeaponHeat()
     const heatGain = weapon.heat * HEAT_GAIN_SCALE
-    if (weapon.heat > 0 && (this.state.overheated || this.state.heat + heatGain > HEAT_CAPACITY)) {
+    if (this.state.overheated || this.state.heat + heatGain > HEAT_CAPACITY) {
       if (!this.state.overheated) {
-        this.state.overheated = true; this.state.toast = 'Too toasty! Switch to snowballs while gear cools.'; this.toastUntil = this.time + 2; this.emit()
+        this.hotWeapons.add(weapon.id); this.state.overheated = true
+        this.state.toast = 'Cooling down! Q swaps to your other weapon.'; this.toastUntil = this.time + 1.5; this.emit()
       }
       return
     }
-    this.state.heat = Math.min(HEAT_CAPACITY, this.state.heat + heatGain)
-    if (weapon.heat > 0) this.lastHeatShot = this.time
-    this.lastShot = this.time; this.throwAnim = 1
-    this.lastWeaponCooldown = weapon.cooldown
-    const target = this.assistedTarget()
-    if (weapon.mode === 'hose' || weapon.mode === 'beam') { this.sprayFrost(target); this.sound('throw'); return }
-    const speed = weapon.speed, slope = this.camera.pitch / this.focal, length = Math.hypot(1, slope)
-    const origin = { x: this.camera.x + Math.sin(this.camera.yaw) * .35, y: 1.65, z: this.camera.z + Math.cos(this.camera.yaw) * .35 }
-    const velocity = (target && aimedVelocity(origin, this.monsterCenter(target), speed, weapon.gravity)) ?? { x: Math.sin(this.camera.yaw) * speed / length, z: Math.cos(this.camera.yaw) * speed / length, y: slope * speed / length + .6 }
-    for (let pellet = 0; pellet < weapon.pellets; pellet++) {
-      const angle = weapon.pellets === 1 ? 0 : (pellet - (weapon.pellets - 1) / 2) * .04
-      this.balls.push({ ...origin, vx: velocity.x * Math.cos(angle) + velocity.z * Math.sin(angle), vz: velocity.z * Math.cos(angle) - velocity.x * Math.sin(angle), vy: velocity.y + (pellet % 3 - 1) * (weapon.pellets > 1 ? .5 : 0), life: 3,
-        owner: 'player', damage: weapon.damage, radius: weapon.radius, splash: weapon.splash, gravity: weapon.gravity, color: weapon.color })
-    }
+    this.temperatures[weapon.id] = Math.min(HEAT_CAPACITY, this.state.heat + heatGain)
+    this.shotTimes[weapon.id] = this.time; this.throwAnim = 1
+    this.syncWeaponHeat()
+    const { origin, velocity } = this.launchTrajectory()
+    this.balls.push({ ...origin, vx: velocity.x, vy: velocity.y, vz: velocity.z, life: weapon.lifetime,
+      owner: 'player', damage: weapon.damage, radius: weapon.radius, splash: weapon.splash, gravity: weapon.gravity, color: weapon.color })
     this.sound('throw')
+  }
+
+  private syncWeaponHeat() {
+    this.state.weaponHeat = { ...this.temperatures }
+    this.state.heat = this.temperatures[this.state.weapon]
+    this.state.overheated = this.hotWeapons.has(this.state.weapon)
+    this.state.cooldown = clamp(1 - (this.time - this.shotTimes[this.state.weapon]) / getWeapon(this.state.weapon, this.state.round).cooldown, 0, 1)
+  }
+
+  private launchTrajectory() {
+    const weapon = getWeapon(this.state.weapon, this.state.round), target = this.assistedTarget()
+    const origin = { x: this.camera.x + Math.sin(this.camera.yaw) * .35, y: 1.65, z: this.camera.z + Math.cos(this.camera.yaw) * .35 }
+    const slope = this.camera.pitch / this.focal
+    if (weapon.id === 'grenade') {
+      const distance = clamp(24 + Math.atan(slope) * 45, 8, weapon.range)
+      const landing = target ? { x: target.x, y: .12, z: target.z } : { x: origin.x + Math.sin(this.camera.yaw) * distance, y: .12, z: origin.z + Math.cos(this.camera.yaw) * distance }
+      const velocity = lobVelocity(origin, landing, weapon.speed, weapon.gravity)
+      if (velocity) return { origin, velocity }
+      const angle = Math.PI * 55 / 180
+      return { origin, velocity: { x: Math.sin(this.camera.yaw) * weapon.speed * Math.cos(angle), y: weapon.speed * Math.sin(angle), z: Math.cos(this.camera.yaw) * weapon.speed * Math.cos(angle) } }
+    }
+    const assisted = target && aimedVelocity(origin, this.monsterCenter(target), weapon.speed, 0)
+    const length = Math.hypot(1, slope)
+    return { origin, velocity: assisted || { x: Math.sin(this.camera.yaw) * weapon.speed / length, y: slope * weapon.speed / length, z: Math.cos(this.camera.yaw) * weapon.speed / length } }
   }
 
   private monsterCenter(monster: Monster): Vec3 {
@@ -394,7 +410,7 @@ export class SnowGame {
   }
 
   private assistedTarget(ignoreRange = false) {
-    const weapon = getWeapon(this.state.weapon), slope = this.camera.pitch / this.focal
+    const weapon = getWeapon(this.state.weapon, this.state.round), slope = this.camera.pitch / this.focal
     const forward = { x: Math.sin(this.camera.yaw), y: slope, z: Math.cos(this.camera.yaw) }
     const length = Math.hypot(1, slope)
     let best: Monster | null = null, bestAngle = Math.cos(AIM_ASSIST_ANGLE)
@@ -402,38 +418,13 @@ export class SnowGame {
       if (monster.frozen) continue
       const center = this.monsterCenter(monster), dx = center.x - this.camera.x, dy = center.y - 1.65, dz = center.z - this.camera.z
       const distance = Math.hypot(dx, dy, dz)
-      if (distance > (weapon.mode === 'hose' && !ignoreRange ? HOSE_RANGE : 55)) continue
+      if (distance > (ignoreRange ? 120 : weapon.range)) continue
       const angle = (dx * forward.x + dy * forward.y + dz * forward.z) / (distance * length)
-      const visible = weapon.mode === 'beam' ? this.coverContact({ x: this.camera.x, y: 1.65, z: this.camera.z }, center) === null : this.targetVisible(monster)
+      const visible = this.targetVisible(monster)
       if (angle > bestAngle && visible) { best = monster; bestAngle = angle }
     }
     return best
   }
-
-  private sprayFrost(target: Monster | null) {
-    const weapon = getWeapon(this.state.weapon), origin = { x: this.camera.x, y: 1.65, z: this.camera.z }
-    const aimed = target ? this.monsterCenter(target) : { x: origin.x + Math.sin(this.camera.yaw) * HOSE_RANGE, y: origin.y + this.camera.pitch / this.focal * HOSE_RANGE, z: origin.z + Math.cos(this.camera.yaw) * HOSE_RANGE }
-    const direction = { x: aimed.x - origin.x, y: aimed.y - origin.y, z: aimed.z - origin.z }
-    const length = Math.max(.01, Math.hypot(direction.x, direction.y, direction.z)), range = weapon.mode === 'hose' ? HOSE_RANGE : 55
-    const end = { x: origin.x + direction.x / length * range, y: origin.y + direction.y / length * range, z: origin.z + direction.z / length * range }
-    let connected = false
-    for (const monster of this.monsters) {
-      if (monster.frozen) continue
-      const center = this.monsterCenter(monster), dx = center.x - origin.x, dy = center.y - origin.y, dz = center.z - origin.z
-      const distance = Math.hypot(dx, dy, dz)
-      const inCone = (dx * direction.x + dy * direction.y + dz * direction.z) / (Math.max(.01, distance) * length) > Math.cos(.1)
-      const hit = weapon.mode === 'hose' ? distance <= range && inCone && this.targetVisible(monster) : this.coverContact(origin, center) === null && segmentHitsSphere(origin, end, center, MONSTER_TYPES[monster.kind].scale * .73 + .25)
-      if (hit) {
-        monster.slowUntil = this.elapsed + 1.5; this.hit(monster, weapon.damage); connected = true
-      }
-    }
-    const desiredEnd = target ? aimed : end, obstacle = this.coverContact(origin, desiredEnd)
-    const visibleEnd = obstacle === null ? desiredEnd : { x: origin.x + (desiredEnd.x - origin.x) * obstacle, y: origin.y + (desiredEnd.y - origin.y) * obstacle, z: origin.z + (desiredEnd.z - origin.z) * obstacle }
-    this.beams.push({ from: origin, to: visibleEnd, color: weapon.color, life: .13, width: weapon.mode === 'hose' ? 9 : 5 })
-    if (!connected && this.state.combo) { this.state.combo = 0; this.emit() }
-  }
-
-  private lastWeaponCooldown = 0
 
   private monsterThrow(monster: Monster) {
     const rules = levelRules(this.state.round)
@@ -476,14 +467,14 @@ export class SnowGame {
   private sound(kind: 'throw' | 'hit' | 'freeze' | 'start') {
     if (this.state.muted || !this.audio) return
     const audio = this.audio
-    const weapon = getWeapon(this.state.weapon)
-    const notes = kind === 'freeze' ? [660, 880, 1100] : kind === 'start' ? [440, 554, 660] : kind === 'hit' ? [340, 500] : weapon.splash > 0 ? [75, 50] : weapon.mode === 'hose' ? [310] : [180]
+    const weapon = getWeapon(this.state.weapon, this.state.round)
+    const notes = kind === 'freeze' ? [660, 880, 1100] : kind === 'start' ? [440, 554, 660] : kind === 'hit' ? [340, 500] : weapon.splash > 0 ? [75, 50] : [180]
     notes.forEach((frequency, index) => {
       const osc = audio.createOscillator(), gain = audio.createGain(), now = audio.currentTime + index * .075
       osc.type = kind === 'throw' ? 'sine' : 'triangle'
       osc.frequency.setValueAtTime(frequency, now)
       osc.frequency.exponentialRampToValueAtTime(kind === 'throw' ? 65 : frequency * 1.1, now + .12)
-      const volume = kind === 'throw' && (weapon.mode === 'hose' || weapon.mode === 'beam') ? .008 : .055
+      const volume = .055
       gain.gain.setValueAtTime(.0001, now); gain.gain.exponentialRampToValueAtTime(volume, now + .01); gain.gain.exponentialRampToValueAtTime(.0001, now + .22)
       osc.connect(gain); gain.connect(audio.destination); osc.start(now); osc.stop(now + .24)
     })
@@ -534,15 +525,16 @@ export class SnowGame {
     this.elapsed += dt; this.state.seconds = Math.floor(this.elapsed)
     if (!this.state.shieldRaised && this.elapsed - this.lastShieldHit > 1) this.state.shieldEnergy = Math.min(100, this.state.shieldEnergy + dt * 18)
     if (this.state.shieldBroken && this.state.shieldEnergy >= 30) this.state.shieldBroken = false
-    if (this.time - this.lastHeatShot > .3) this.state.heat = Math.max(0, this.state.heat - HEAT_RECOVERY * dt)
-    if (this.state.overheated && this.state.heat <= OVERHEAT_RECOVER_AT) this.state.overheated = false
+    for (const id of ['rifle', 'grenade'] as const) {
+      if (this.time - this.shotTimes[id] > HEAT_COOL_DELAY) this.temperatures[id] = Math.max(0, this.temperatures[id] - HEAT_RECOVERY * dt)
+      if (this.temperatures[id] <= OVERHEAT_RECOVER_AT) this.hotWeapons.delete(id)
+    }
+    this.syncWeaponHeat()
     this.camera.yaw += (Number(this.keys.has('KeyL')) - Number(this.keys.has('KeyJ'))) * dt * 1.6
     this.camera.pitch = clamp(this.camera.pitch + (Number(this.keys.has('KeyI')) - Number(this.keys.has('KeyK'))) * dt * 450, -this.height * .52, this.height * .52)
-    this.beams = this.beams.filter(beam => { beam.life -= dt; return beam.life > 0 })
     const autoTarget = this.assistedTarget()
-    this.state.outOfRange = getWeapon(this.state.weapon).mode === 'hose' && !autoTarget && this.assistedTarget(true) !== null
+    this.state.outOfRange = !autoTarget && this.assistedTarget(true) !== null
     if (this.heldFire || this.keys.has('Space') || (this.state.autoFire && autoTarget)) this.throwSnowball()
-    this.state.cooldown = clamp(1 - (this.time - this.lastShot) / Math.max(.01, this.lastWeaponCooldown), 0, 1)
     const rules = levelRules(this.state.round)
     const forward = Number(this.keys.has('KeyW') || this.keys.has('ArrowUp')) - Number(this.keys.has('KeyS') || this.keys.has('ArrowDown'))
     const sideways = Number(this.keys.has('KeyD') || this.keys.has('ArrowRight')) - Number(this.keys.has('KeyA') || this.keys.has('ArrowLeft'))
@@ -579,7 +571,7 @@ export class SnowGame {
         ball.life = 0
         if (ball.owner === 'monster') { if (playerContact && !this.blockWithShield(ball)) this.playerHit(ball.damage); this.burst(ball.x, ball.y, ball.z) }
         else if (ball.splash > 0) {
-          const connected = this.cannonBlast(ball.x, ball.y, ball.z, ball.damage, ball.splash, target ?? undefined)
+          const connected = this.frostBlast(ball.x, ball.y, ball.z, ball.damage, ball.splash, target ?? undefined)
           if (!connected && this.state.combo) { this.state.combo = 0; this.emit() }
         }
         else if (target && !target.frozen) this.hit(target, ball.damage)
@@ -598,7 +590,7 @@ export class SnowGame {
     if (this.time - this.lastEmit > .25) { this.lastEmit = this.time; this.emit() }
   }
 
-  private cannonBlast(x: number, y: number, z: number, damage: number, radius: number, direct?: Monster) {
+  private frostBlast(x: number, y: number, z: number, damage: number, radius: number, direct?: Monster) {
     let hit = false
     this.burst(x, y, z, true)
     for (const monster of this.monsters) {
@@ -746,20 +738,7 @@ export class SnowGame {
       if (p.depth > .2) objects.push({ depth: p.depth, render: () => { c.globalAlpha = clamp(particle.life / particle.maxLife, 0, 1); this.ellipse(p.x, p.y, Math.max(1, p.scale * particle.size), Math.max(1, p.scale * particle.size), particle.color); c.globalAlpha = 1 } })
     }
     objects.sort((a, b) => b.depth - a.depth).forEach(o => o.render())
-    for (const beam of this.beams) {
-      const end = this.project(beam.to.x, beam.to.y, beam.to.z)
-      if (end.depth <= .1) continue
-      c.save(); c.globalAlpha = Math.min(1, beam.life / .13)
-      c.strokeStyle = beam.color; c.lineWidth = beam.width * 3; c.lineCap = 'round'; c.globalAlpha *= .3
-      c.beginPath(); c.moveTo(w * .69, h * .81); c.lineTo(end.x, end.y); c.stroke()
-      c.globalAlpha *= 2; c.lineWidth = beam.width * .5; c.strokeStyle = '#f2ffff'
-      c.beginPath(); c.moveTo(w * .69, h * .81); c.lineTo(end.x, end.y); c.stroke()
-      for (let i = 0; i < 9; i++) {
-        const t = ((i / 9 + this.time * 2) % 1), x = w * .69 + (end.x - w * .69) * t, y = h * .81 + (end.y - h * .81) * t
-        this.ellipse(x + Math.sin(i * 7 + this.time * 15) * 14 * t, y + Math.cos(i * 9) * 10 * t, 2 + (1 - t) * 3, 2 + (1 - t) * 3, beam.color)
-      }
-      c.restore()
-    }
+    if (this.state.mode === 'playing' && this.state.weapon === 'grenade' && !this.state.shieldRaised) this.drawGrenadeArc()
     // Slow, drifting foreground flakes, with no external images or assets.
     for (let i = 0; i < 58; i++) {
       const x = ((i * 137.51 + Math.sin(this.time * .28 + i) * 19 - this.camera.yaw * 80) % w + w) % w
@@ -1016,55 +995,58 @@ export class SnowGame {
     if (p.depth > 25) { c.save(); c.globalAlpha = Math.min(.23, (p.depth - 25) / 150); this.ellipse(p.x, p.y - s, s * .8, s * 1.3, '#eef7ed'); c.restore() }
   }
 
-  private drawHands() {
-    const c = this.ctx, w = this.width, h = this.height
-    const scale = Math.min(w / 1100, h / 650) * (w < 650 ? 1.5 : 1)
-    const bob = this.state.mode === 'playing' && this.moving ? Math.sin(this.time * 9) * 5 : Math.sin(this.time * 1.5) * 3
-    c.save(); c.translate(w * (this.state.mode === 'ready' ? .76 : .67), h + 48 + bob); c.scale(scale, scale)
-    const gear = getWeapon(this.state.weapon)
-    const kick = gear.mode === 'hose' || gear.mode === 'beam' ? .06 : gear.splash > 0 ? 1.25 : 1
-    if (this.throwAnim > 0) { c.translate(-Math.sin(this.throwAnim * Math.PI) * 70 * kick, -Math.sin(this.throwAnim * Math.PI) * 85 * kick); c.rotate(-Math.sin(this.throwAnim * Math.PI) * .3 * kick) }
-    if (this.state.weapon !== 'snowball') {
-      c.translate(50, -20); c.rotate(-.28)
-      const cannon = gear.splash > 0
-      const barrelWidth = cannon ? 104 : 67
-      if (gear.mode === 'hose' || gear.mode === 'beam') {
-        c.strokeStyle = '#436f76'; c.lineWidth = 23; c.beginPath(); c.moveTo(21, -40); c.bezierCurveTo(143, -32, 177, 58, 71, 115); c.stroke()
-        c.strokeStyle = gear.color; c.lineWidth = 13; c.stroke()
+  private drawGrenadeArc() {
+    const c = this.ctx, weapon = getWeapon('grenade', this.state.round)
+    const { origin, velocity } = this.launchTrajectory()
+    let previous = origin, impact = origin
+    let blocked = false
+    c.save()
+    for (let time = .08; time <= weapon.lifetime; time += .08) {
+      const next = { x: origin.x + velocity.x * time, y: origin.y + velocity.y * time - .5 * weapon.gravity * time * time, z: origin.z + velocity.z * time }
+      let contact = this.coverContact(previous, next, weapon.radius)
+      if (next.y <= .05 && previous.y > .05) {
+        const ground = (previous.y - .05) / (previous.y - next.y)
+        if (contact === null || ground < contact) contact = ground
       }
-      c.fillStyle = '#426e73'; c.beginPath(); c.roundRect(-barrelWidth / 2, -185, barrelWidth, 250, 22); c.fill()
-      c.fillStyle = gear.unlockLevel > 1 ? gear.color : cannon ? '#739e92' : '#a9bf9b'; c.beginPath(); c.roundRect(-barrelWidth / 2 + 8, -180, barrelWidth / 2, 240, 15); c.fill()
-      c.fillStyle = '#eee9d1'; c.fillRect(-barrelWidth / 2 - 3, -102, barrelWidth + 6, 25)
-      this.ellipse(0, -185, barrelWidth / 2 + 12, cannon ? 40 : 29, '#f7f1dd')
-      this.ellipse(0, -185, barrelWidth / 2 + 3, cannon ? 31 : 22, '#4c7377')
-      this.ellipse(0, -185, barrelWidth / 2 - 5, cannon ? 24 : 16, '#254e58')
-      if (gear.mode === 'hose' || gear.mode === 'beam') {
-        this.ellipse(0, -185, 28, 19, gear.color)
-        for (let i = -1; i <= 1; i++) this.ellipse(i * 12, -185, 3, 5, '#3b818e')
-      } else if (gear.mode === 'shotgun') {
-        for (const x of [-20, 20]) { this.ellipse(x, -185, 18, 20, '#dfefff'); this.ellipse(x, -185, 12, 14, '#396474') }
-      } else if (this.state.cooldown < .15) this.ellipse(-2, -189, cannon ? 37 : 18, cannon ? 24 : 13, gear.unlockLevel > 1 ? gear.color : '#ecfaf7')
-      c.fillStyle = '#c9dba8'; c.beginPath(); c.roundRect(barrelWidth / 2 - 3, -43, 29, 67, 12); c.fill()
-      c.font = 'bold 15px sans-serif'; c.fillStyle = '#f5f6dd'; c.textAlign = 'center'; c.fillText(`❄ ${gear.key || 'MAX'}`, 0, -30)
-      // A mitten grips the side handle.
-      this.ellipse(barrelWidth / 2 + 14, 13, 26, 39, '#527e72')
-      c.restore(); return
+      if (contact !== null) {
+        impact = { x: previous.x + (next.x - previous.x) * contact, y: previous.y + (next.y - previous.y) * contact, z: previous.z + (next.z - previous.z) * contact }
+        blocked = impact.y > .3; break
+      }
+      const point = this.project(next.x, next.y, next.z)
+      if (point.depth > .8) this.ellipse(point.x, point.y, 2.2, 2.2, '#f5ffe2d9')
+      previous = next; impact = next
     }
-    c.rotate(-.2)
-    // A quilted mitten and cuff make the first-person view unmistakable.
-    c.fillStyle = '#497d77'; c.beginPath(); c.moveTo(12, 90); c.lineTo(-27, -40); c.quadraticCurveTo(-57, -76, -34, -108); c.quadraticCurveTo(-14, -125, 5, -97); c.lineTo(14, -78); c.lineTo(7, -139); c.quadraticCurveTo(2, -184, 45, -188); c.quadraticCurveTo(93, -190, 95, -145); c.lineTo(108, -66); c.lineTo(143, 65); c.closePath(); c.fill()
-    c.fillStyle = '#659c90'; c.beginPath(); c.moveTo(33, -151); c.quadraticCurveTo(55, -170, 77, -149); c.lineTo(94, -52); c.lineTo(41, -44); c.closePath(); c.fill()
-    c.strokeStyle = '#9dc4ad55'; c.lineWidth = 2
-    for (let i = 0; i < 6; i++) { c.beginPath(); c.moveTo(25, -121 + i * 17); c.lineTo(86, -135 + i * 17); c.stroke() }
-    c.fillStyle = '#f2edda'; c.beginPath(); c.roundRect(1, -24, 119, 38, 9); c.fill()
-    c.strokeStyle = '#c9ceb7'; c.lineWidth = 2
-    for (let i = 0; i < 13; i++) { c.beginPath(); c.moveTo(8 + i * 8, -19); c.lineTo(13 + i * 8, 9); c.stroke() }
-    if (this.throwAnim < .35) {
-      const ball = c.createRadialGradient(6, -215, 8, 35, -185, 71)
-      ball.addColorStop(0, '#fffef8'); ball.addColorStop(.55, '#f7fffc'); ball.addColorStop(1, '#bcdce6')
-      this.ellipse(29, -179, 67, 65, ball)
-      for (let i = 0; i < 15; i++) this.ellipse(29 + Math.cos(i * 2.4) * (20 + i * 2), -179 + Math.sin(i * 2.4) * (20 + i * 2), 1.5 + i % 2, 1, '#bddae644')
+    const marker = this.project(impact.x, impact.y, impact.z)
+    if (marker.depth > .5) {
+      c.strokeStyle = blocked ? '#e2b488' : '#8bae6e'; c.lineWidth = 2
+      c.beginPath(); c.ellipse(marker.x, marker.y, Math.min(45, marker.scale * .7), Math.min(14, marker.scale * .2), 0, 0, TAU); c.stroke()
+      c.font = '700 8px sans-serif'; c.textAlign = 'center'; c.fillStyle = blocked ? '#a67e5a' : '#6d8b58'; c.fillText(blocked ? 'BLOCKED' : 'LANDING AREA', marker.x, marker.y - 13)
     }
+    c.restore()
+  }
+
+  private drawHands() {
+    const c = this.ctx, weapon = getWeapon(this.state.weapon, this.state.round), grenade = weapon.id === 'grenade'
+    const scale = Math.min(this.width / 1100, this.height / 650) * (this.width < 650 ? 1.5 : 1)
+    const bob = this.moving ? Math.sin(this.time * 9) * 4 : Math.sin(this.time * 1.5) * 2
+    const recoil = Math.sin(this.throwAnim * Math.PI) * (grenade ? 24 : 10)
+    c.save(); c.translate(this.width * .69, this.height + 30 + bob + recoil); c.scale(scale, scale); c.rotate(-.24)
+    const width = grenade ? 92 : 57, muzzle = grenade ? -190 : -250
+    c.fillStyle = '#527e7c'; c.beginPath(); c.roundRect(-width / 2, muzzle, width, 285, 14); c.fill()
+    c.fillStyle = grenade ? '#abc69c' : '#8eb8c8'; c.beginPath(); c.roundRect(-width / 2 + 6, muzzle + 5, width / 2, 260, 11); c.fill()
+    c.fillStyle = '#eeeeda'; c.fillRect(-width / 2 - 4, -100, width + 8, 22)
+    this.ellipse(0, muzzle, width / 2 + 8, grenade ? 31 : 20, '#f3efdc')
+    this.ellipse(0, muzzle, width / 2, grenade ? 24 : 14, '#456d77')
+    this.ellipse(0, muzzle, width / 2 - 6, grenade ? 18 : 8, weapon.color)
+    if (!grenade) {
+      c.fillStyle = '#496d74'; c.beginPath(); c.roundRect(-12, muzzle + 25, 24, 55, 7); c.fill()
+      this.ellipse(0, muzzle + 24, 12, 8, '#d3f3f8')
+    } else {
+      c.strokeStyle = '#e8f4ce'; c.lineWidth = 4
+      c.beginPath(); c.moveTo(-25, -150); c.lineTo(25, -150); c.stroke()
+    }
+    this.ellipse(width / 2 + 8, -8, 23, 36, '#5a8774')
+    c.font = 'bold 12px sans-serif'; c.fillStyle = '#f5f6dd'; c.textAlign = 'center'; c.fillText(`MK ${weapon.tier}`, 0, -36)
     c.restore()
   }
 

@@ -57,3 +57,16 @@ export function aimedVelocity(from: Vec3, to: Vec3, speed: number, gravity: numb
   const horizontalSpeed = speed / Math.hypot(1, slope)
   return { x: dx / distance * horizontalSpeed, y: horizontalSpeed * slope, z: dz / distance * horizontalSpeed }
 }
+
+/** A consistent high arc for the game's snow grenades, with speed adjusted to the landing point. */
+export function lobVelocity(from: Vec3, to: Vec3, maxSpeed: number, gravity: number): Vec3 | null {
+  const dx = to.x - from.x, dz = to.z - from.z, distance = Math.hypot(dx, dz), rise = to.y - from.y
+  if (distance < .1 || gravity <= 0) return null
+  const angle = Math.PI * 55 / 180, cosine = Math.cos(angle)
+  const denominator = 2 * cosine * cosine * (distance * Math.tan(angle) - rise)
+  if (denominator <= 0) return null
+  const speed = Math.sqrt(gravity * distance * distance / denominator)
+  if (speed > maxSpeed) return null
+  const horizontal = speed * cosine
+  return { x: dx / distance * horizontal, y: speed * Math.sin(angle), z: dz / distance * horizontal }
+}
