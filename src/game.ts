@@ -1,8 +1,8 @@
-import { aimedVelocity, lobVelocity, movementVector, segmentBoxHit, segmentHitsSphere, segmentSphereHit } from './physics'
+import { aimedVelocity, grenadeLandingPoint, lobVelocity, movementVector, segmentBoxHit, segmentHitsSphere, segmentSphereHit } from './physics'
 import type { Vec3 } from './physics'
 import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from './arena'
 import type { Cover } from './arena'
-import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HEAT_CAPACITY, HEAT_GAIN_SCALE, HEAT_RECOVERY, HEAT_COOL_DELAY, LEVEL_COUNT, levelRules, MONSTER_TYPES, OVERHEAT_RECOVER_AT, splashDamage, upgradeForLevel, weaponsForLevel } from './rules'
+import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HEAT_CAPACITY, HEAT_GAIN_SCALE, HEAT_RECOVERY, HEAT_COOL_DELAY, LEVEL_COUNT, levelRules, MONSTER_TYPES, OVERHEAT_RECOVER_AT, splashDamage, upgradeForLevel, WEAPON_IDS, weaponsForLevel } from './rules'
 import type { MonsterKind, WeaponId } from './rules'
 import { levelAvailable, nextUnbeatenLevel, parseCompletedLevels, PROGRESS_KEY } from './progress'
 
@@ -10,14 +10,15 @@ export type GameState = {
   mode: 'ready' | 'levels' | 'playing' | 'paused' | 'won' | 'lost'; frozen: number; total: number
   score: number; seconds: number; round: number; combo: number; toast: string; muted: boolean
   hearts: number; weapon: WeaponId; cooldown: number; autoFire: boolean
-  weaponHeat: Record<WeaponId, number>
+  weaponHeat: Record<WeaponId, number>; grenadesInFlight: number
   heat: number; overheated: boolean; outOfRange: boolean
   boss: { name: string; frost: number; max: number; phase: number } | null
   completedLevels: number[]; canResume: boolean
   shieldRaised: boolean; shieldEnergy: number; shieldBroken: boolean
 }
 type Monster = { kind: MonsterKind; x: number; z: number; homeX: number; homeZ: number; color: number; phase: number; hits: number; frozen: boolean; freezeTime: number; wobble: number; nextAttack: number; slowUntil: number }
-type Ball = Vec3 & { vx: number; vy: number; vz: number; life: number; owner: 'player' | 'monster'; damage: number; radius: number; splash: number; gravity: number; color?: string }
+type Ball = Vec3 & { vx: number; vy: number; vz: number; life: number; owner: 'player' | 'monster'; damage: number; radius: number; splash: number; gravity: number; color?: string; weapon?: WeaponId; trail?: Vec3[] }
+type Blast = Vec3 & { radius: number; life: number; maxLife: number }
 type Particle = Vec3 & { vx: number; vy: number; vz: number; life: number; maxLife: number; color: string; size: number }
 type Tree = { x: number; z: number; size: number; shade: number }
 const palettes = [
@@ -35,11 +36,12 @@ export class SnowGame {
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private onChange: (state: GameState) => void
-  private state: GameState = { mode: 'ready', frozen: 0, total: 6, score: 0, seconds: 0, round: 1, combo: 0, toast: '', muted: false, hearts: 5, weapon: 'rifle', cooldown: 0, autoFire: true, weaponHeat: { rifle: 0, grenade: 0 }, heat: 0, overheated: false, outOfRange: false, boss: null, completedLevels: [], canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
+  private state: GameState = { mode: 'ready', frozen: 0, total: 6, score: 0, seconds: 0, round: 1, combo: 0, toast: '', muted: false, hearts: 5, weapon: 'rifle', cooldown: 0, autoFire: true, weaponHeat: { rifle: 0, grenade: 0, rocket: 0 }, grenadesInFlight: 0, heat: 0, overheated: false, outOfRange: false, boss: null, completedLevels: [], canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
   private camera = { x: 0, z: 0, yaw: 0, pitch: 0 }
   private monsters: Monster[] = []
   private balls: Ball[] = []
   private particles: Particle[] = []
+  private blasts: Blast[] = []
   private trees: Tree[] = []
   private keys = new Set<string>()
   private width = 1000
@@ -48,8 +50,8 @@ export class SnowGame {
   private time = 0
   private elapsed = 0
   private lastFrame = 0
-  private shotTimes: Record<WeaponId, number> = { rifle: -10, grenade: -10 }
-  private temperatures: Record<WeaponId, number> = { rifle: 0, grenade: 0 }
+  private shotTimes: Record<WeaponId, number> = { rifle: -10, grenade: -10, rocket: -10 }
+  private temperatures: Record<WeaponId, number> = { rifle: 0, grenade: 0, rocket: 0 }
   private hotWeapons = new Set<WeaponId>()
   private lastEmit = 0
   private toastUntil = 0
@@ -223,7 +225,7 @@ export class SnowGame {
     this.state = { ...this.state, round: level, total: levelRules(level).total, frozen: 0, seconds: 0, combo: 0, toast: '', mode: play ? 'playing' : 'ready', hearts: 5, cooldown: 0, heat: 0, overheated: false, outOfRange: false, canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
     if (!weaponsForLevel(level).some(weapon => weapon.id === this.state.weapon)) this.state.weapon = 'rifle'
     if (advancing) { this.state.toast = `Upgraded: ${upgradeForLevel(level).name}!`; this.toastUntil = this.time + 3 }
-    this.camera = { x: 0, z: 0, yaw: 0, pitch: 0 }; this.elapsed = 0; this.balls = []; this.particles = []; this.shotTimes = { rifle: -10, grenade: -10 }; this.temperatures = { rifle: 0, grenade: 0 }; this.hotWeapons.clear()
+    this.camera = { x: 0, z: 0, yaw: 0, pitch: 0 }; this.elapsed = 0; this.balls = []; this.particles = []; this.blasts = []; this.state.grenadesInFlight = 0; this.shotTimes = { rifle: -10, grenade: -10, rocket: -10 }; this.temperatures = { rifle: 0, grenade: 0, rocket: 0 }; this.hotWeapons.clear(); this.syncWeaponHeat()
     this.releaseControls(); this.invulnerableUntil = 0; this.damageFlash = 0; this.shieldFlash = 0; this.lastShieldHit = -10
     this.previousWeapon = this.state.weapon === 'rifle' ? 'grenade' : 'rifle'; this.wheelAmount = 0
     this.spawnMonsters(); this.emit(); if (play) { this.lockMouse(); this.sound('start') }
@@ -340,7 +342,7 @@ export class SnowGame {
     if (this.state.overheated || this.state.heat + heatGain > HEAT_CAPACITY) {
       if (!this.state.overheated) {
         this.hotWeapons.add(weapon.id); this.state.overheated = true
-        this.state.toast = 'Cooling down! Q swaps to your other weapon.'; this.toastUntil = this.time + 1.5; this.emit()
+        this.state.toast = 'Cooling down! Q cycles to a cool weapon.'; this.toastUntil = this.time + 1.5; this.emit()
       }
       return
     }
@@ -349,7 +351,9 @@ export class SnowGame {
     this.syncWeaponHeat()
     const { origin, velocity } = this.launchTrajectory()
     this.balls.push({ ...origin, vx: velocity.x, vy: velocity.y, vz: velocity.z, life: weapon.lifetime,
-      owner: 'player', damage: weapon.damage, radius: weapon.radius, splash: weapon.splash, gravity: weapon.gravity, color: weapon.color })
+      owner: 'player', damage: weapon.damage, radius: weapon.radius, splash: weapon.splash, gravity: weapon.gravity, color: weapon.color, weapon: weapon.id, trail: [] })
+    if (weapon.id === 'grenade') this.state.grenadesInFlight++
+    this.emit()
     this.sound('throw')
   }
 
@@ -365,8 +369,8 @@ export class SnowGame {
     const origin = { x: this.camera.x + Math.sin(this.camera.yaw) * .35, y: 1.65, z: this.camera.z + Math.cos(this.camera.yaw) * .35 }
     const slope = this.camera.pitch / this.focal
     if (weapon.id === 'grenade') {
-      const distance = clamp(24 + Math.atan(slope) * 45, 8, weapon.range)
-      const landing = target ? { x: target.x, y: .12, z: target.z } : { x: origin.x + Math.sin(this.camera.yaw) * distance, y: .12, z: origin.z + Math.cos(this.camera.yaw) * distance }
+      const sightOrigin = { x: this.camera.x, y: 1.65, z: this.camera.z }
+      const landing = target ? { x: target.x, y: .05, z: target.z } : grenadeLandingPoint(sightOrigin, this.camera.yaw, slope, weapon.range)
       const velocity = lobVelocity(origin, landing, weapon.speed, weapon.gravity)
       if (velocity) return { origin, velocity }
       const angle = Math.PI * 55 / 180
@@ -525,14 +529,14 @@ export class SnowGame {
     this.elapsed += dt; this.state.seconds = Math.floor(this.elapsed)
     if (!this.state.shieldRaised && this.elapsed - this.lastShieldHit > 1) this.state.shieldEnergy = Math.min(100, this.state.shieldEnergy + dt * 18)
     if (this.state.shieldBroken && this.state.shieldEnergy >= 30) this.state.shieldBroken = false
-    for (const id of ['rifle', 'grenade'] as const) {
+    for (const id of WEAPON_IDS) {
       if (this.time - this.shotTimes[id] > HEAT_COOL_DELAY) this.temperatures[id] = Math.max(0, this.temperatures[id] - HEAT_RECOVERY * dt)
       if (this.temperatures[id] <= OVERHEAT_RECOVER_AT) this.hotWeapons.delete(id)
     }
     this.syncWeaponHeat()
     this.camera.yaw += (Number(this.keys.has('KeyL')) - Number(this.keys.has('KeyJ'))) * dt * 1.6
     this.camera.pitch = clamp(this.camera.pitch + (Number(this.keys.has('KeyI')) - Number(this.keys.has('KeyK'))) * dt * 450, -this.height * .52, this.height * .52)
-    const autoTarget = this.assistedTarget()
+    const autoTarget = this.state.weapon === 'grenade' ? this.grenadeTarget() : this.assistedTarget()
     this.state.outOfRange = !autoTarget && this.assistedTarget(true) !== null
     if (this.heldFire || this.keys.has('Space') || (this.state.autoFire && autoTarget)) this.throwSnowball()
     const rules = levelRules(this.state.round)
@@ -554,7 +558,11 @@ export class SnowGame {
     for (const ball of this.balls) {
       if (ball.life <= 0) continue
       const previous = { x: ball.x, y: ball.y, z: ball.z }
-      ball.x += ball.vx * dt; ball.y += ball.vy * dt; ball.z += ball.vz * dt; ball.vy -= ball.gravity * dt; ball.life -= dt
+      if (ball.trail && ball.splash > 0) {
+        ball.trail.push(previous)
+        if (ball.trail.length > 20) ball.trail.shift()
+      }
+      ball.x += ball.vx * dt; ball.y += ball.vy * dt - .5 * ball.gravity * dt * dt; ball.z += ball.vz * dt; ball.vy -= ball.gravity * dt; ball.life -= dt
       // Resolve the first physical contact, so cover cannot be skipped by a fast projectile.
       let stopTime = this.coverContact(previous, ball, ball.radius) ?? 2
       if (ball.y < .05 && previous.y > .05) stopTime = Math.min(stopTime, (previous.y - .05) / (previous.y - ball.y))
@@ -584,6 +592,9 @@ export class SnowGame {
       }
     }
     this.balls = this.balls.filter(ball => ball.life > 0)
+    this.state.grenadesInFlight = this.balls.filter(ball => ball.weapon === 'grenade').length
+    for (const blast of this.blasts) blast.life -= dt
+    this.blasts = this.blasts.filter(blast => blast.life > 0)
     for (const p of this.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt; p.vy -= dt * 9; p.life -= dt }
     this.particles = this.particles.filter(p => p.life > 0 && p.y > 0)
     if (this.state.toast && this.time > this.toastUntil) { this.state.toast = ''; this.emit() }
@@ -593,6 +604,7 @@ export class SnowGame {
   private frostBlast(x: number, y: number, z: number, damage: number, radius: number, direct?: Monster) {
     let hit = false
     this.burst(x, y, z, true)
+    this.blasts.push({ x, y: Math.max(.08, y), z, radius, life: .75, maxLife: .75 })
     for (const monster of this.monsters) {
       const center = this.monsterCenter(monster), distance = Math.hypot(monster.x - x, center.y - y, monster.z - z)
       const nudge = Math.max(.001, distance)
@@ -726,11 +738,34 @@ export class SnowGame {
     }
     for (const ball of this.balls) {
       const p = this.project(ball.x, ball.y, ball.z)
+      for (const [index, point] of (ball.trail ?? []).entries()) {
+        const tail = this.project(point.x, point.y, point.z)
+        if (tail.depth > .2) objects.push({ depth: tail.depth, render: () => {
+          c.save(); c.globalAlpha = (index + 1) / 25
+          const size = Math.max(2, Math.min(18, tail.scale * .12))
+          this.ellipse(tail.x, tail.y, size, size, ball.weapon === 'rocket' ? '#f4b268' : '#84bc38'); c.restore()
+        } })
+      }
       if (p.depth > .1) objects.push({ depth: p.depth, render: () => {
         const r = Math.max(2, Math.min(w * .075, p.scale * ball.radius))
         if (ball.owner === 'monster') { this.ellipse(p.x, p.y, r * 1.5, r * 1.5, '#f1a98b55'); c.strokeStyle = '#d68e75'; c.lineWidth = 2; c.beginPath(); c.arc(p.x, p.y, r + 3, 0, TAU); c.stroke() }
-        else if (ball.splash > 0) this.ellipse(p.x, p.y, r * 1.4, r * 1.4, '#a6e9e47d')
+        else if (ball.splash > 0) {
+          this.ellipse(p.x, p.y, r * 1.7, r * 1.7, '#e9ffc67d')
+          c.strokeStyle = ball.weapon === 'rocket' ? '#be7334' : '#538329'; c.lineWidth = 2.5
+          c.beginPath(); c.arc(p.x, p.y, r + 2, 0, TAU); c.stroke()
+        }
         this.ellipse(p.x + 2, p.y + 2, r * 1.1, r * 1.1, '#acd0dd70'); this.ellipse(p.x, p.y, r, r, ball.color ?? '#fff'); this.ellipse(p.x - r * .25, p.y - r * .3, r * .35, r * .22, '#f3fbff')
+      } })
+    }
+    for (const blast of this.blasts) {
+      const point = this.project(blast.x, blast.y, blast.z)
+      if (point.depth > .3) objects.push({ depth: point.depth, render: () => {
+        c.save(); c.globalAlpha = blast.life / blast.maxLife
+        const radius = blast.radius * (1 - blast.life / blast.maxLife)
+        c.strokeStyle = '#68abc0'; c.lineWidth = 4
+        c.beginPath(); c.ellipse(point.x, point.y, Math.max(2, point.scale * radius), Math.max(2, point.scale * radius * .35), 0, 0, TAU); c.stroke()
+        this.ellipse(point.x, point.y, Math.max(2, point.scale * radius * .7), Math.max(2, point.scale * radius * .5), '#f4fff69c')
+        c.restore()
       } })
     }
     for (const particle of this.particles) {
@@ -739,6 +774,7 @@ export class SnowGame {
     }
     objects.sort((a, b) => b.depth - a.depth).forEach(o => o.render())
     if (this.state.mode === 'playing' && this.state.weapon === 'grenade' && !this.state.shieldRaised) this.drawGrenadeArc()
+    if (this.state.mode === 'playing') this.drawGrenadeTracker()
     // Slow, drifting foreground flakes, with no external images or assets.
     for (let i = 0; i < 58; i++) {
       const x = ((i * 137.51 + Math.sin(this.time * .28 + i) * 19 - this.camera.yaw * 80) % w + w) % w
@@ -995,13 +1031,12 @@ export class SnowGame {
     if (p.depth > 25) { c.save(); c.globalAlpha = Math.min(.23, (p.depth - 25) / 150); this.ellipse(p.x, p.y - s, s * .8, s * 1.3, '#eef7ed'); c.restore() }
   }
 
-  private drawGrenadeArc() {
-    const c = this.ctx, weapon = getWeapon('grenade', this.state.round)
+  private grenadePrediction() {
+    const weapon = getWeapon('grenade', this.state.round)
     const { origin, velocity } = this.launchTrajectory()
     let previous = origin, impact = origin
-    let blocked = false
-    c.save()
-    for (let time = .08; time <= weapon.lifetime; time += .08) {
+    const points: Vec3[] = []
+    for (let time = .04; time <= weapon.lifetime; time += .04) {
       const next = { x: origin.x + velocity.x * time, y: origin.y + velocity.y * time - .5 * weapon.gravity * time * time, z: origin.z + velocity.z * time }
       let contact = this.coverContact(previous, next, weapon.radius)
       if (next.y <= .05 && previous.y > .05) {
@@ -1010,40 +1045,100 @@ export class SnowGame {
       }
       if (contact !== null) {
         impact = { x: previous.x + (next.x - previous.x) * contact, y: previous.y + (next.y - previous.y) * contact, z: previous.z + (next.z - previous.z) * contact }
-        blocked = impact.y > .3; break
+        break
       }
+      points.push(next); previous = next; impact = next
+    }
+    return { impact, points, blocked: impact.y > .3 }
+  }
+
+  private grenadeTarget() {
+    const { impact } = this.grenadePrediction(), weapon = getWeapon('grenade', this.state.round)
+    return this.monsters.find(monster => !monster.frozen && Math.hypot(monster.x - impact.x, this.monsterCenter(monster).y - impact.y, monster.z - impact.z) < weapon.splash * .8 && this.coverContact({ ...impact, y: impact.y + .02 }, this.monsterCenter(monster)) === null) ?? null
+  }
+
+  private drawGrenadeArc() {
+    const c = this.ctx, weapon = getWeapon('grenade', this.state.round)
+    const { impact, points, blocked } = this.grenadePrediction()
+    c.save()
+    for (const [index, next] of points.entries()) {
+      if (index % 2) continue
       const point = this.project(next.x, next.y, next.z)
-      if (point.depth > .8) this.ellipse(point.x, point.y, 2.2, 2.2, '#f5ffe2d9')
-      previous = next; impact = next
+      if (point.depth > .8) {
+        this.ellipse(point.x, point.y, 3.5, 3.5, '#40683e99')
+        this.ellipse(point.x, point.y, 2, 2, '#f2ffcb')
+      }
     }
     const marker = this.project(impact.x, impact.y, impact.z)
     if (marker.depth > .5) {
-      c.strokeStyle = blocked ? '#e2b488' : '#8bae6e'; c.lineWidth = 2
-      c.beginPath(); c.ellipse(marker.x, marker.y, Math.min(45, marker.scale * .7), Math.min(14, marker.scale * .2), 0, 0, TAU); c.stroke()
-      c.font = '700 8px sans-serif'; c.textAlign = 'center'; c.fillStyle = blocked ? '#a67e5a' : '#6d8b58'; c.fillText(blocked ? 'BLOCKED' : 'LANDING AREA', marker.x, marker.y - 13)
+      c.strokeStyle = blocked ? '#be7843' : '#548135'; c.lineWidth = 2.5
+      c.beginPath()
+      for (let i = 0; i <= 48; i++) {
+        const angle = i / 48 * TAU, point = this.project(impact.x + Math.cos(angle) * weapon.splash, impact.y + .03, impact.z + Math.sin(angle) * weapon.splash)
+        if (point.depth > .2) { if (i === 0) c.moveTo(point.x, point.y); else c.lineTo(point.x, point.y) }
+      }
+      c.closePath(); c.fillStyle = blocked ? '#efb68322' : '#b8e27933'; c.fill(); c.stroke()
+      const distance = Math.round(Math.hypot(impact.x - this.camera.x, impact.z - this.camera.z))
+      const text = blocked ? 'BLOCKED BY COVER' : `LAND HERE · ${distance} m`
+      c.font = '700 11px sans-serif'; c.textAlign = 'center'
+      const width = c.measureText(text).width
+      c.fillStyle = '#f7ffe8ee'; c.beginPath(); c.roundRect(marker.x - width / 2 - 8, marker.y - 30, width + 16, 23, 8); c.fill()
+      c.fillStyle = blocked ? '#92522e' : '#3f682d'; c.fillText(text, marker.x, marker.y - 14)
+    }
+    c.restore()
+  }
+
+  private drawGrenadeTracker() {
+    const grenade = this.balls.findLast(ball => ball.weapon === 'grenade')
+    if (!grenade) return
+    const point = this.project(grenade.x, grenade.y, grenade.z)
+    if (point.depth <= .2) return
+    const top = this.height * (this.width < 650 ? .4 : .28)
+    const x = clamp(point.x, 30, this.width - 30), y = clamp(point.y, top, this.height * .72)
+    const offscreen = point.y < top || point.y > this.height * .72 || point.x < 30 || point.x > this.width - 30
+    const c = this.ctx
+    c.save(); c.strokeStyle = '#50782b'; c.lineWidth = 2
+    c.beginPath(); c.arc(x, y, 10 + Math.sin(this.time * 8) * 2, 0, TAU); c.stroke()
+    if (offscreen) {
+      this.ellipse(x, y, 7, 7, '#c9f379')
+      c.strokeStyle = '#56852d'; c.lineWidth = 1.5
+      c.beginPath(); c.moveTo(x - 5, y); c.lineTo(x + 5, y); c.moveTo(x, y - 5); c.lineTo(x, y + 5); c.stroke()
+      c.fillStyle = '#729b39'; c.fillRect(x - 3, y - 11, 6, 4)
+      c.font = '700 10px sans-serif'; c.textAlign = 'center'; c.fillStyle = '#365f28'
+      c.fillText(point.y < y ? '↑ GRENADE IN FLIGHT' : 'GRENADE IN FLIGHT ↓', clamp(x, 85, this.width - 85), y + 24)
     }
     c.restore()
   }
 
   private drawHands() {
-    const c = this.ctx, weapon = getWeapon(this.state.weapon, this.state.round), grenade = weapon.id === 'grenade'
+    const c = this.ctx, weapon = getWeapon(this.state.weapon, this.state.round), grenade = weapon.id === 'grenade', rocket = weapon.id === 'rocket'
     const scale = Math.min(this.width / 1100, this.height / 650) * (this.width < 650 ? 1.5 : 1)
     const bob = this.moving ? Math.sin(this.time * 9) * 4 : Math.sin(this.time * 1.5) * 2
     const recoil = Math.sin(this.throwAnim * Math.PI) * (grenade ? 24 : 10)
     c.save(); c.translate(this.width * .69, this.height + 30 + bob + recoil); c.scale(scale, scale); c.rotate(-.24)
-    const width = grenade ? 92 : 57, muzzle = grenade ? -190 : -250
+    const width = rocket ? 108 : grenade ? 92 : 57, muzzle = grenade ? -190 : -250
     c.fillStyle = '#527e7c'; c.beginPath(); c.roundRect(-width / 2, muzzle, width, 285, 14); c.fill()
-    c.fillStyle = grenade ? '#abc69c' : '#8eb8c8'; c.beginPath(); c.roundRect(-width / 2 + 6, muzzle + 5, width / 2, 260, 11); c.fill()
+    c.fillStyle = rocket ? '#d3ad82' : grenade ? '#abc69c' : '#8eb8c8'; c.beginPath(); c.roundRect(-width / 2 + 6, muzzle + 5, width / 2, 260, 11); c.fill()
     c.fillStyle = '#eeeeda'; c.fillRect(-width / 2 - 4, -100, width + 8, 22)
     this.ellipse(0, muzzle, width / 2 + 8, grenade ? 31 : 20, '#f3efdc')
     this.ellipse(0, muzzle, width / 2, grenade ? 24 : 14, '#456d77')
     this.ellipse(0, muzzle, width / 2 - 6, grenade ? 18 : 8, weapon.color)
-    if (!grenade) {
+    if (!grenade && !rocket) {
       c.fillStyle = '#496d74'; c.beginPath(); c.roundRect(-12, muzzle + 25, 24, 55, 7); c.fill()
       this.ellipse(0, muzzle + 24, 12, 8, '#d3f3f8')
     } else {
       c.strokeStyle = '#e8f4ce'; c.lineWidth = 4
       c.beginPath(); c.moveTo(-25, -150); c.lineTo(25, -150); c.stroke()
+    }
+    if (this.time - this.shotTimes[weapon.id] < .18 && weapon.splash > 0) {
+      c.save(); c.globalAlpha = 1 - (this.time - this.shotTimes[weapon.id]) / .18
+      this.ellipse(0, muzzle - 20, width * .75, 42, '#f2ffc6cc')
+      c.strokeStyle = '#e5ffab'; c.lineWidth = 5
+      for (let i = 0; i < 7; i++) {
+        const angle = i / 7 * TAU
+        c.beginPath(); c.moveTo(Math.cos(angle) * 40, muzzle - 20 + Math.sin(angle) * 25); c.lineTo(Math.cos(angle) * 70, muzzle - 20 + Math.sin(angle) * 50); c.stroke()
+      }
+      c.restore()
     }
     this.ellipse(width / 2 + 8, -8, 23, 36, '#5a8774')
     c.font = 'bold 12px sans-serif'; c.fillStyle = '#f5f6dd'; c.textAlign = 'center'; c.fillText(`MK ${weapon.tier}`, 0, -36)

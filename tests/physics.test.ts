@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { aimedVelocity, lobVelocity, segmentBoxHit, segmentHitsSphere, segmentSphereHit, movementVector } from '../src/physics.ts'
+import { aimedVelocity, grenadeLandingPoint, lobVelocity, segmentBoxHit, segmentHitsSphere, segmentSphereHit, movementVector } from '../src/physics.ts'
 import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, LEVEL_COUNT, levelRules, MONSTER_TYPES, splashDamage, weaponsForLevel } from '../src/rules.ts'
 import { levelAvailable, nextUnbeatenLevel, parseCompletedLevels } from '../src/progress.ts'
 import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from '../src/arena.ts'
@@ -46,24 +46,58 @@ test('the first four levels have different settings and strictly tougher freezes
   assert.ok(levelRules(5).frostNeeded > levelRules(4).frostNeeded)
 })
 
-test('every level offers only a precise rifle and a high-arc grenade launcher', () => {
+test('every level offers three distinct weapon roles', () => {
   for (let level = 1; level <= LEVEL_COUNT; level++) {
     const weapons = weaponsForLevel(level)
-    assert.deepEqual(weapons.map(weapon => weapon.id), ['rifle', 'grenade'])
+    assert.deepEqual(weapons.map(weapon => weapon.id), ['rifle', 'grenade', 'rocket'])
     assert.equal(weapons[0].gravity, 0)
     assert.ok(weapons[0].speed >= 100)
     assert.ok(weapons[1].gravity > 0 && weapons[1].splash >= 3)
     assert.ok(weapons[0].range > weapons[1].range)
   }
-  assert.ok(getWeapon('rifle').damage >= frostRequired(1, 'puff'))
+  assert.ok(getWeapon('rocket').range > getWeapon('rifle').range)
+  assert.ok(getWeapon('rocket').cooldown > getWeapon('grenade').cooldown)
 })
 
-test('level rewards improve both weapons without adding more guns or heat cost', () => {
-  for (let level = 2; level <= LEVEL_COUNT; level++) for (const id of ['rifle', 'grenade'] as const) {
+test('level rewards improve all three weapons without adding more guns or heat cost', () => {
+  for (let level = 2; level <= LEVEL_COUNT; level++) for (const id of ['rifle', 'grenade', 'rocket'] as const) {
     assert.ok(getWeapon(id, level).damage > getWeapon(id, level - 1).damage)
     assert.equal(getWeapon(id, level).heat, getWeapon(id, 1).heat)
   }
   assert.ok(AIM_ASSIST_ANGLE <= Math.PI / 60)
+})
+
+test('rifle freezes need repeated accurate hits and monster strength still matters', () => {
+  let previousHits = 0
+  for (let level = 1; level <= LEVEL_COUNT; level++) {
+    const rifle = getWeapon('rifle', level)
+    const hits = Math.ceil(frostRequired(level, 'puff') / rifle.damage)
+    assert.ok(hits >= 3 && hits <= 5)
+    assert.ok(hits >= previousHits)
+    assert.ok(Math.ceil(frostRequired(level, 'yeti') / rifle.damage) > hits)
+    previousHits = hits
+  }
+})
+
+test('pointing at the snow places the grenade ring at that sight line, with near and far limits', () => {
+  const origin = { x: 3, y: 1.65, z: -10 }
+  for (const distance of [4, 12, 24, 32]) {
+    const point = grenadeLandingPoint(origin, Math.PI / 2, -1.6 / distance, 32)
+    assert.ok(Math.abs(point.x - (3 + distance)) < 1e-8)
+    assert.ok(Math.abs(point.z + 10) < 1e-8)
+    assert.equal(point.y, .05)
+  }
+  assert.equal(grenadeLandingPoint(origin, 0, 0, 32).z, 22)
+  assert.equal(grenadeLandingPoint(origin, 0, 1, 32).z, 22)
+  assert.equal(grenadeLandingPoint(origin, 0, -10, 32).z, -7)
+})
+
+test('rockets cover 120 metres in a straight flight and trade rate of fire for impact power', () => {
+  const rocket = getWeapon('rocket'), rifle = getWeapon('rifle')
+  assert.equal(rocket.gravity, 0)
+  assert.ok(rocket.speed * rocket.lifetime >= rocket.range)
+  assert.ok(rocket.range >= 120 && rocket.splash > 0 && rocket.splash < getWeapon('grenade').splash)
+  assert.ok(rocket.damage > rifle.damage && rocket.damage / rocket.cooldown < rifle.damage / rifle.cooldown)
 })
 
 test('snow grenades use a high arc and land accurately at short and long ranges', () => {

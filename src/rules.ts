@@ -1,4 +1,5 @@
-export type WeaponId = 'rifle' | 'grenade'
+export type WeaponId = 'rifle' | 'grenade' | 'rocket'
+export const WEAPON_IDS: WeaponId[] = ['rifle', 'grenade', 'rocket']
 export type Weapon = {
   id: WeaponId; name: string; key: string; detail: string; cooldown: number; speed: number
   radius: number; damage: number; splash: number; gravity: number; tier: number
@@ -7,21 +8,23 @@ export type Weapon = {
 
 export function weaponsForLevel(level: number): Weapon[] {
   const tier = Math.max(1, Math.min(LEVEL_COUNT, Math.floor(level))), index = tier - 1
-  const rifleDamage = [7, 10, 16, 24, 34, 48, 64, 84][index]
+  const rifleDamage = [2.5, 4, 5, 7, 9, 12, 15, 18][index]
   const grenadeDamage = [10, 16, 24, 36, 52, 76, 108, 144][index]
+  const rocketDamage = [5, 8, 13, 20, 30, 42, 57, 76][index]
   return [
-    { id: 'rifle', name: 'Frost Rifle', key: '1', detail: `Mk ${tier} · ${rifleDamage} frost · pinpoint shot`, cooldown: .32, speed: 100, radius: .065, damage: rifleDamage, splash: 0, gravity: 0, tier, mode: 'direct', color: '#d5f6ff', heat: 5.5, range: 85, lifetime: 1.4 },
-    { id: 'grenade', name: 'Snow Grenade Launcher', key: '2', detail: `Mk ${tier} · ${grenadeDamage} frost · high arc`, cooldown: 1, speed: 25, radius: .16, damage: grenadeDamage, splash: 3.2, gravity: 18, tier, mode: 'lob', color: '#d0eaaa', heat: 26, range: 32, lifetime: 5 },
+    { id: 'rifle', name: 'Frost Rifle', key: '1', detail: `Mk ${tier} · ${rifleDamage} frost · precise follow-up shots`, cooldown: .48, speed: 100, radius: .065, damage: rifleDamage, splash: 0, gravity: 0, tier, mode: 'direct', color: '#d5f6ff', heat: 8, range: 85, lifetime: .85 },
+    { id: 'grenade', name: 'Snow Grenade Launcher', key: '2', detail: `Mk ${tier} · ${grenadeDamage} frost · aim at the snow`, cooldown: 1.25, speed: 25, radius: .24, damage: grenadeDamage, splash: 3.2, gravity: 18, tier, mode: 'lob', color: '#c9f379', heat: 26, range: 32, lifetime: 5 },
+    { id: 'rocket', name: 'Snow Rocket Launcher', key: '3', detail: `Mk ${tier} · ${rocketDamage} frost · 120 m straight flight`, cooldown: 1.65, speed: 48, radius: .2, damage: rocketDamage, splash: 2.4, gravity: 0, tier, mode: 'direct', color: '#ffd399', heat: 30, range: 120, lifetime: 2.5 },
   ]
 }
 
 export function getWeapon(id: WeaponId, level = 1): Weapon {
-  return weaponsForLevel(level)[id === 'grenade' ? 1 : 0]
+  return weaponsForLevel(level).find(weapon => weapon.id === id)!
 }
 
 export function upgradeForLevel(level: number) {
-  const [rifle, grenade] = weaponsForLevel(level)
-  return { name: `Frost kit Mk ${rifle.tier}`, detail: `Rifle ${rifle.damage} frost · Grenades ${grenade.damage} frost` }
+  const [rifle, grenade, rocket] = weaponsForLevel(level)
+  return { name: `Frost kit Mk ${rifle.tier}`, detail: `Rifle ${rifle.damage} · Grenades ${grenade.damage} · Rockets ${rocket.damage} frost` }
 }
 
 export type MonsterKind = 'puff' | 'hopper' | 'yeti' | 'wizard' | 'boss-yeti' | 'boss-wizard'

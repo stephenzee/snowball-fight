@@ -1,6 +1,12 @@
 export type Vec3 = { x: number; y: number; z: number }
 export type Box = { min: Vec3; max: Vec3 }
 
+/** Point at the snow: the sight ray sets the landing point, capped at the launcher's reach. */
+export function grenadeLandingPoint(origin: Vec3, yaw: number, slope: number, range: number): Vec3 {
+  const distance = Math.max(3, Math.min(range, slope < 0 ? (origin.y - .05) / -slope : range))
+  return { x: origin.x + Math.sin(yaw) * distance, y: .05, z: origin.z + Math.cos(yaw) * distance }
+}
+
 /** First contact along a segment with a solid box. Padding accounts for projectile radius. */
 export function segmentBoxHit(from: Vec3, to: Vec3, box: Box, padding = 0): number | null {
   let enter = 0, leave = 1
