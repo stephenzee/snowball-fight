@@ -16,7 +16,7 @@ Open http://localhost:5174 and click **Let’s play**.
 - **WASD / arrows:** move and dodge.
 - **Mouse / IJKL:** look around.
 - **Auto-fire:** enabled by default, triggers only when a visible monster is within three degrees of the crosshair. **F** toggles it. **Click / Space** also fires manually.
-- **Scroll wheel / two-finger scroll:** switch between the two weapons. **Middle-click** swaps to the previous one. **Q / Shift+Q** cycles forward/back; number keys select directly. Large previous/next buttons also work on touchscreens.
+- **Scroll wheel / two-finger scroll:** cycle the three weapons. **Middle-click** swaps to the previous one. **Q / Shift+Q** cycles forward/back; number keys select directly. Tap any weapon button on touchscreens.
 - **Esc:** leave the action for the level map. Resume the paused run, choose an available level, or leave the run and go home. **P** opens a cocoa-break pause menu.
 - **E / hold right mouse:** raise the trash-can-lid shield. It blocks frontal snowballs, drains stamina on impact, and recharges while lowered. Heavy snowballs drain more. Rear hits bypass it, and firing is disabled while it is raised. Touch the shield button to toggle it.
 - **Touch:** direction buttons to move, drag to aim, and tap gear to equip it. Auto-fire handles the trigger; the snowball button can fire manually.
@@ -29,26 +29,29 @@ There are **eight levels** across Frosty Forest, Peppermint Village, Aurora Lake
 
 **Baron Brr** guards level 4. **Queen Flurry** is the final boss on level 8. Both have substantial frost armor, which reduces damage during the first phase. At half frozen, they launch wider spreads more frequently. Clear the final arena for the campaign victory screen.
 
-The player has five hearts and a 1.2-second recovery window after taking damage. Clearing a level restores all hearts, cools both weapons, and upgrades both to the next Mk tier. Retrying keeps the current level and unlocked gear, while resetting that level’s score gains.
+The player has five hearts and a 1.2-second recovery window after taking damage. Clearing a level restores all hearts, cools all weapons, and upgrades them to the next Mk tier. Retrying keeps the current level and unlocked gear, while resetting that level’s score gains.
 
 The level map displays all eight arenas. Cleared levels are colored and replayable. Unbeaten levels are gray; the next available one is marked, and later levels stay locked. Completion saves in browser local storage and survives reloads. Leaving a partially completed run does not mark it cleared.
 
-## Two weapons, two roles
+## Three weapons, three roles
 
-Both weapons are available from the first level. There are no extra guns to collect or long weapon menus. Tap either HUD button, use **1 / 2**, press **Q**, scroll, or middle-click to swap.
+All three are available from level 1. Tap a HUD button, use **1 / 2 / 3**, press **Q**, scroll, or middle-click to swap.
 
 | Weapon | Role |
 | --- | --- |
-| **Frost Rifle** | Powerful, fast, accurate single shots. No spread or gravity drop. Up to 85-metre range. |
-| **Snow Grenade Launcher** | High-arcing snow grenades with splash damage. Lob over cover at up to 32 metres; a dotted trajectory and landing marker show the throw. Aim higher for a longer manual throw and lower for a shorter one. |
+| **Frost Rifle** | Accurate straight shots with no spread or gravity drop, up to 85 m. Basic Puffs need 3 hits at first, rising to 5 later. Tougher types require more; accuracy alone no longer clears early levels in one hit. |
+| **Snow Grenade Launcher** | High arcs and a 3.2 m blast for enemies behind cover, up to 32 m. Point at the snow where you want to land, then click / Space. Looking down moves the blast ring closer; the horizon gives maximum range. Aim directly at a visible monster to place the ring beneath it. Auto-fire can also trigger when your ring covers a monster. |
+| **Snow Rocket Launcher** | Straight-flying rockets up to 120 m, with a 2.4 m blast and a slower 1.65-second reload. Powerful direct impacts; splash falls off toward the edges and cannot pass through solid cover. |
 
-Each cleared level upgrades the same two weapons instead of adding more. Their damage increases through eight Mk tiers while heat cost stays constant. Enemy toughness, shield behavior, bosses, and saved completion progress stay in place.
+Grenades have a larger lime-colored projectile, a bright trail, a muzzle flash, a **GRENADE AWAY** indicator, and a tracker when they arc out of view. A snowburst and expanding ring show the impact. The dotted preview and blast ring show the actual trajectory and warn when cover blocks it.
+
+Each cleared level upgrades the same three weapons. Damage rises through eight Mk tiers while heat cost stays constant. Rifle damage grows more slowly than monster toughness, keeping later levels challenging without increasing heat or final-boss armor.
 
 ### Independent cooling
 
 Each barrel has its own heat meter, visible on its weapon button. The rifle supports sustained bursts rather than overheating after a few shots. The launcher reloads between throws. Switching lets one barrel cool while the other fires; it does not erase that barrel’s heat or bypass its firing cooldown.
 
-Both weapons cool at 22 heat per second after a short pause. An overheated barrel recovers at 30% heat. Heat gain keeps the earlier 15% reduction. The shield and retreat cover provide time to recover if both barrels are hot.
+All weapons cool at 22 heat per second after a short pause. An overheated barrel recovers at 30% heat. Heat gain keeps the earlier 15% reduction. The shield and retreat cover provide time to recover while your barrels cool.
 
 ## Cover
 
@@ -72,7 +75,7 @@ With the Vite server running and Google Chrome installed:
 npm run test:browser
 ```
 
-Browser regressions exercise actual rifle accuracy, high grenade arcs over solid cover, independent heat and recovery, precise auto-fire, shields, retreat shelters, boss phases, and campaign completion. Desktop and touch controls are also checked.
+Browser regressions exercise rifle accuracy and multi-hit freezes, long-range rockets, visible high-arc grenades over solid cover, independent heat and recovery, precise auto-fire, shields, retreat shelters, boss phases, and campaign completion. Desktop and touch controls are also checked.
 
 To run both browser suites without leaving local servers running:
 

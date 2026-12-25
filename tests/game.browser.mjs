@@ -15,18 +15,25 @@ try {
   await page.keyboard.press('KeyF')
   await page.getByRole('button', { name: 'Enable auto-fire' }).waitFor()
   assert.equal(await page.getByRole('meter', { name: 'Weapon heat' }).getAttribute('aria-valuenow'), '0')
-  assert.equal(await page.getByRole('group', { name: 'Choose a weapon', exact: true }).getByRole('button').count(), 2)
+  assert.equal(await page.getByRole('group', { name: 'Choose a weapon', exact: true }).getByRole('button').count(), 3)
   await page.getByRole('button', { name: 'Equip Snow Grenade Launcher', exact: true }).click()
   assert.equal(await page.getByRole('button', { name: 'Equip Snow Grenade Launcher', exact: true }).getAttribute('aria-pressed'), 'true')
   const canvasBounds = await page.locator('canvas').boundingBox()
   await page.mouse.move(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2)
   await page.mouse.wheel(0, 120)
-  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Frost Rifle"]')?.getAttribute('aria-pressed') === 'true')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snow Rocket Launcher"]')?.getAttribute('aria-pressed') === 'true')
   await page.waitForTimeout(190)
   await page.mouse.wheel(0, -120)
   await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snow Grenade Launcher"]')?.getAttribute('aria-pressed') === 'true')
   await page.mouse.click(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2, { button: 'middle' })
-  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Frost Rifle"]')?.getAttribute('aria-pressed') === 'true')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snow Rocket Launcher"]')?.getAttribute('aria-pressed') === 'true')
+  await page.keyboard.press('Digit2')
+  await page.keyboard.press('Space')
+  await page.locator('.grenade-feedback').waitFor()
+  assert.match(await page.locator('.grenade-feedback').innerText(), /GRENADE AWAY/)
+  assert.match(await page.locator('.aim-guide').innerText(), /Point at the snow/)
+
+  await page.keyboard.press('Digit1')
   await page.keyboard.press('KeyE')
   assert.equal(await page.getByRole('button', { name: 'Lower trash can lid shield' }).getAttribute('aria-pressed'), 'true')
   await page.keyboard.press('KeyE')
@@ -67,18 +74,46 @@ try {
     game.throwSnowball()
     const firstShot = game.balls[0]
     checks.rifleHasNoSpreadOrDrop = game.balls.length === 1 && firstShot.vx === 0 && firstShot.vy === 0 && firstShot.vz === 100 && firstShot.gravity === 0
-    step(.33); game.throwSnowball()
+    step(.49); game.throwSnowball()
     checks.rifleRepeatableAccuracy = game.balls.filter(ball => ball.owner === 'player').every(ball => ball.vx === 0 && ball.vy === 0 && ball.vz === 100)
     target = prepare(1)
     game.selectWeapon('rifle'); game.throwSnowball(); step(.2)
-    checks.riflePowerfulDirectHit = target.frozen && game.state.frozen === 1
+    checks.rifleRequiresRepeatHits = !target.frozen && target.hits > 0 && game.state.frozen === 0
+    step(.3); game.throwSnowball(); step(.49); game.throwSnowball(); step(.2)
+    checks.preciseRepeatHitsFreeze = target.frozen && game.state.frozen === 1
 
     target = prepare(1, 24)
-    game.selectWeapon('grenade'); game.camera.pitch = 0; game.throwSnowball()
+    game.selectWeapon('grenade'); game.camera.pitch = -1.6 / 24 * game.focal; game.throwSnowball()
     const grenade = game.balls[0]
     checks.grenadeUsesHighArc = grenade.vy > Math.hypot(grenade.vx, grenade.vz) && grenade.gravity > 0 && grenade.splash > 0
-    step(3)
-    checks.grenadeReachesAimedTarget = target.frozen
+    step(2.2)
+    checks.grenadeReachesAimedTarget = target.frozen && game.blasts.length > 0
+
+    target = prepare(1, 20)
+    game.selectWeapon('grenade'); game.camera.pitch = -1.6 / 20 * game.focal
+    const predicted = game.grenadePrediction().impact
+    game.throwSnowball()
+    checks.grenadeLaunchIsVisible = game.state.grenadesInFlight === 1 && game.balls[0].radius >= .24 && game.time - game.shotTimes.grenade < .01
+    step(.3)
+    checks.grenadeTrailAndFlightPersist = game.balls[0]?.trail.length > 5 && game.state.grenadesInFlight === 1
+    // Hide the target only after launch so the impact location can be compared to the ring.
+    target.x = target.homeX = 100
+    step(2.2)
+    const blast = game.blasts[0]
+    checks.previewMatchesActualLanding = !!blast && Math.hypot(blast.x - predicted.x, blast.z - predicted.z) < .1
+    checks.grenadeFlightEndsAtImpact = game.state.grenadesInFlight === 0 && game.blasts.length > 0
+
+    target = prepare(1, 100)
+    target.homeX = target.x = 22; game.camera.x = 22
+    game.selectWeapon('rocket'); game.throwSnowball()
+    const rocket = game.balls[0]
+    checks.rocketHasStraightLongFlight = rocket.gravity === 0 && rocket.vz > 47 && rocket.splash > 0
+    step(1.85)
+    checks.rocketStillTravelsBeyondRifleReach = game.balls.some(ball => ball.weapon === 'rocket' && ball.z > 85)
+    step(.4)
+    checks.rocketHitsAtLongRange = target.hits > 0 && !target.frozen
+    game.throwSnowball(); step(2.2)
+    checks.rocketCanFreezeAtLongRange = target.frozen
 
     target = prepare(1, 14)
     target.homeX = target.x = Math.tan(Math.PI / 18) * 14
@@ -93,7 +128,7 @@ try {
     game.camera.x = 23; game.camera.yaw = Math.PI; game.camera.pitch = 0
     game.selectWeapon('rifle'); game.setFiring(true); step(6)
     checks.longerRifleBursts = !sawOverheat && !game.state.overheated && game.state.heat > 0
-    step(7); game.setFiring(false)
+    step(34); game.setFiring(false)
     checks.overheatingStillExists = sawOverheat
     const rifleHeat = game.temperatures.rifle
     game.selectWeapon('grenade')
@@ -154,9 +189,18 @@ try {
     game.keys.add('KeyW'); step(1); game.keys.clear()
     checks.playerCanDodgeAroundFort = game.camera.z > fort.max.z && game.camera.x < fort.min.x
     target = prepare(1, 10.5); target.homeX = target.x = fortX
-    game.camera.x = fortX; game.camera.z = 2.5; game.camera.pitch = -game.focal * .45
-    game.selectWeapon('grenade'); game.throwSnowball(); step(3)
+    game.camera.x = fortX; game.camera.z = 2.5; game.camera.pitch = -1.6 / 8 * game.focal
+    game.selectWeapon('grenade'); game.throwSnowball(); step(2)
     checks.grenadeLobsOverSolidCover = target.frozen
+    target = prepare(1, 6.3); target.homeX = target.x = fortX
+    game.camera.x = fortX; game.camera.z = 2.5; game.camera.pitch = 0
+    game.selectWeapon('rocket'); game.throwSnowball(); step(.3)
+    checks.coverBlocksRocketAndBlast = target.hits === 0 && game.balls.length === 0 && game.blasts.length > 0
+
+    target = prepare(1, 20)
+    game.selectWeapon('grenade'); game.camera.pitch = -1.6 / 20 * game.focal
+    game.state.autoFire = true; step(.1)
+    checks.grenadeAutoFireUsesBlastRing = game.shotTimes.grenade > -10 && game.state.grenadesInFlight === 1
 
 
     prepare(1); game.camera.x = 23; game.keys.add('KeyS'); step(13); game.keys.clear()
@@ -234,6 +278,10 @@ try {
   await mobile.getByRole('button', { name: 'Let’s play' }).tap()
   await mobile.getByRole('button', { name: 'Disable auto-fire' }).tap()
   await mobile.getByRole('button', { name: 'Equip Snow Grenade Launcher', exact: true }).tap()
+  await mobile.getByRole('button', { name: 'Throw snowball', exact: true }).tap()
+  await mobile.locator('.grenade-feedback').waitFor()
+  await mobile.getByRole('button', { name: 'Equip Snow Rocket Launcher', exact: true }).tap()
+  assert.equal(await mobile.getByRole('button', { name: 'Equip Snow Rocket Launcher', exact: true }).getAttribute('aria-pressed'), 'true')
   await mobile.getByRole('button', { name: 'Equip Frost Rifle', exact: true }).tap()
   assert.equal(await mobile.getByRole('button', { name: 'Equip Frost Rifle', exact: true }).getAttribute('aria-pressed'), 'true')
   await mobile.getByRole('button', { name: 'Raise trash can lid shield', exact: true }).tap()
