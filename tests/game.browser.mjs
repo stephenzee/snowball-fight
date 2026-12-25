@@ -15,17 +15,18 @@ try {
   await page.keyboard.press('KeyF')
   await page.getByRole('button', { name: 'Enable auto-fire' }).waitFor()
   assert.equal(await page.getByRole('meter', { name: 'Weapon heat' }).getAttribute('aria-valuenow'), '0')
-  await page.getByRole('button', { name: 'Equip Snowball cannon', exact: true }).click()
-  assert.equal(await page.getByRole('button', { name: 'Equip Snowball cannon', exact: true }).getAttribute('aria-pressed'), 'true')
+  assert.equal(await page.getByRole('group', { name: 'Choose a weapon', exact: true }).getByRole('button').count(), 2)
+  await page.getByRole('button', { name: 'Equip Snow Grenade Launcher', exact: true }).click()
+  assert.equal(await page.getByRole('button', { name: 'Equip Snow Grenade Launcher', exact: true }).getAttribute('aria-pressed'), 'true')
   const canvasBounds = await page.locator('canvas').boundingBox()
   await page.mouse.move(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2)
   await page.mouse.wheel(0, 120)
-  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snowball"]')?.getAttribute('aria-pressed') === 'true')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Frost Rifle"]')?.getAttribute('aria-pressed') === 'true')
   await page.waitForTimeout(190)
   await page.mouse.wheel(0, -120)
-  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snowball cannon"]')?.getAttribute('aria-pressed') === 'true')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snow Grenade Launcher"]')?.getAttribute('aria-pressed') === 'true')
   await page.mouse.click(canvasBounds.x + canvasBounds.width / 2, canvasBounds.y + canvasBounds.height / 2, { button: 'middle' })
-  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Snowball"]')?.getAttribute('aria-pressed') === 'true')
+  await page.waitForFunction(() => document.querySelector('[aria-label="Equip Frost Rifle"]')?.getAttribute('aria-pressed') === 'true')
   await page.keyboard.press('KeyE')
   assert.equal(await page.getByRole('button', { name: 'Lower trash can lid shield' }).getAttribute('aria-pressed'), 'true')
   await page.keyboard.press('KeyE')
@@ -51,7 +52,7 @@ try {
     const checks = {}
     const step = duration => { for (let i = 0; i < duration / .016; i++) { game.time += .016; game.update(.016) } }
     const prepare = (level, distance = 12) => {
-      game.resetLevel(level); game.state.autoFire = false
+      game.resetLevel(level); game.state.autoFire = false; game.selectWeapon('rifle')
       game.monsters.forEach((monster, i) => {
         monster.homeX = monster.x = 100 + i * 5; monster.homeZ = monster.z = 10; monster.nextAttack = Infinity
       })
@@ -61,38 +62,48 @@ try {
       return target
     }
 
-    // Original bug: an aimed-at monster at 24m received no frost and the hose never fired.
-    let target = prepare(2, 24)
-    game.selectWeapon('unlock-2'); game.state.autoFire = true
-    step(.24)
-    checks.hoseDamagesAt24m = target.hits > 0 && game.beams.length > 0 && target.slowUntil > game.elapsed
-    step(.6)
-    checks.hoseFreezesAt24m = target.frozen
-    target = prepare(2, 36)
-    game.camera.x = target.homeX = target.x = 8
-    game.selectWeapon('unlock-2'); game.state.autoFire = true; step(.1)
-    checks.hoseExplainsOutOfRange = target.hits === 0 && game.state.outOfRange
+    let target = prepare(1)
+    target.homeX = target.x = 12; game.camera.pitch = 0; game.selectWeapon('rifle')
+    game.throwSnowball()
+    const firstShot = game.balls[0]
+    checks.rifleHasNoSpreadOrDrop = game.balls.length === 1 && firstShot.vx === 0 && firstShot.vy === 0 && firstShot.vz === 100 && firstShot.gravity === 0
+    step(.33); game.throwSnowball()
+    checks.rifleRepeatableAccuracy = game.balls.filter(ball => ball.owner === 'player').every(ball => ball.vx === 0 && ball.vy === 0 && ball.vz === 100)
+    target = prepare(1)
+    game.selectWeapon('rifle'); game.throwSnowball(); step(.2)
+    checks.riflePowerfulDirectHit = target.frozen && game.state.frozen === 1
+
+    target = prepare(1, 24)
+    game.selectWeapon('grenade'); game.camera.pitch = 0; game.throwSnowball()
+    const grenade = game.balls[0]
+    checks.grenadeUsesHighArc = grenade.vy > Math.hypot(grenade.vx, grenade.vz) && grenade.gravity > 0 && grenade.splash > 0
+    step(3)
+    checks.grenadeReachesAimedTarget = target.frozen
 
     target = prepare(1, 14)
     target.homeX = target.x = Math.tan(Math.PI / 18) * 14
     game.state.autoFire = true; step(.6)
-    checks.noWideAutoAim = target.hits === 0 && game.lastShot === -10
+    checks.noWideAutoAim = target.hits === 0 && game.shotTimes.rifle === -10
     game.camera.yaw = Math.atan2(target.x, target.z)
     game.camera.pitch = (game.monsterCenter(target).y - 1.65) / Math.hypot(target.x, target.z) * game.focal
     step(.8)
     checks.aimedAutoFireWorks = target.hits > 0
 
-    prepare(6)
-    game.selectWeapon('unlock-6'); game.camera.yaw = Math.PI; game.camera.pitch = 0
-    game.setFiring(true); step(3.3); game.setFiring(false)
-    checks.heavyGearOverheats = sawOverheat && game.state.overheated && game.state.heat <= 100
-    const heatBeforeSwitch = game.state.heat
-    game.selectWeapon('flurry')
-    checks.switchDoesNotResetHeat = game.state.heat === heatBeforeSwitch
-    game.selectWeapon('snowball')
-    const before = game.balls.length
-    game.throwSnowball()
-    checks.snowballsWorkWhileCooling = game.balls.length === before + 1
+    prepare(1); sawOverheat = false
+    game.camera.x = 23; game.camera.yaw = Math.PI; game.camera.pitch = 0
+    game.selectWeapon('rifle'); game.setFiring(true); step(6)
+    checks.longerRifleBursts = !sawOverheat && !game.state.overheated && game.state.heat > 0
+    step(7); game.setFiring(false)
+    checks.overheatingStillExists = sawOverheat
+    const rifleHeat = game.temperatures.rifle
+    game.selectWeapon('grenade')
+    checks.weaponsHaveIndependentHeat = game.state.heat === 0 && !game.state.overheated
+    const before = game.balls.length; game.throwSnowball()
+    checks.otherWeaponWorksWhileCooling = game.balls.length === before + 1
+    step(.5)
+    checks.inactiveWeaponCools = game.temperatures.rifle < rifleHeat
+    const remainingHeat = game.temperatures.rifle; game.selectWeapon('rifle')
+    checks.switchDoesNotEraseOwnHeat = game.state.heat === remainingHeat
     step(6)
     checks.heatRecovers = !game.state.overheated && game.state.heat === 0
 
@@ -133,7 +144,8 @@ try {
     target = prepare(1, 6.3); target.homeX = target.x = fortX
     game.camera.x = fortX; game.camera.z = 2.5; game.camera.pitch = 0
     checks.noAutoAimThroughCover = game.assistedTarget() === null
-    game.selectWeapon('cannon'); game.throwSnowball(); step(.25)
+    game.selectWeapon('rifle'); game.throwSnowball(); step(.25)
+    game.frostBlast(fortX, 1.1, fort.min.z - .1, 10, 3.2)
     checks.fortBlocksShotsAndSplash = target.hits === 0 && game.balls.length === 0
     prepare(1); game.camera.x = fortX; game.camera.z = 2.5
     game.keys.add('KeyW'); step(1); game.keys.clear()
@@ -141,6 +153,11 @@ try {
     game.keys.add('KeyA'); step(1); game.keys.clear()
     game.keys.add('KeyW'); step(1); game.keys.clear()
     checks.playerCanDodgeAroundFort = game.camera.z > fort.max.z && game.camera.x < fort.min.x
+    target = prepare(1, 10.5); target.homeX = target.x = fortX
+    game.camera.x = fortX; game.camera.z = 2.5; game.camera.pitch = -game.focal * .45
+    game.selectWeapon('grenade'); game.throwSnowball(); step(3)
+    checks.grenadeLobsOverSolidCover = target.frozen
+
 
     prepare(1); game.camera.x = 23; game.keys.add('KeyS'); step(13); game.keys.clear()
     checks.deepRetreatSpace = game.camera.z === ARENA_BOUNDS.minZ && game.camera.z < -40
@@ -183,11 +200,11 @@ try {
     game.nextRound()
     checks.noNinthLevel = game.state.round === 8 && game.state.mode === 'won'
     game.restartCampaign()
-    checks.replayResetsCampaign = game.state.round === 1 && game.state.score === 0 && game.state.hearts === 5 && game.state.weapon === 'snowball' && !game.state.boss
+    checks.replayResetsCampaign = game.state.round === 1 && game.state.score === 0 && game.state.hearts === 5 && game.state.weapon === 'rifle' && !game.state.boss
     game.destroy(); canvas.remove()
     return checks
   })
-  for (const [name, passed] of Object.entries(checks)) assert.equal(passed, true, name)
+  assert.deepEqual(Object.entries(checks).filter(([, passed]) => !passed).map(([name]) => name), [], 'Game simulation regressions')
 
   // Completion unlocks the next level and survives a real reload of the application.
   const progressPage = await browser.newPage({ viewport: { width: 1200, height: 900 } })
@@ -216,9 +233,9 @@ try {
   await mobile.goto(process.env.SNOWDAY_URL ?? 'http://localhost:5174/')
   await mobile.getByRole('button', { name: 'Let’s play' }).tap()
   await mobile.getByRole('button', { name: 'Disable auto-fire' }).tap()
-  await mobile.getByRole('button', { name: 'Equip Snowball cannon', exact: true }).tap()
-  await mobile.getByRole('button', { name: 'Next weapon', exact: true }).tap()
-  assert.equal(await mobile.getByRole('button', { name: 'Equip Snowball', exact: true }).getAttribute('aria-pressed'), 'true')
+  await mobile.getByRole('button', { name: 'Equip Snow Grenade Launcher', exact: true }).tap()
+  await mobile.getByRole('button', { name: 'Equip Frost Rifle', exact: true }).tap()
+  assert.equal(await mobile.getByRole('button', { name: 'Equip Frost Rifle', exact: true }).getAttribute('aria-pressed'), 'true')
   await mobile.getByRole('button', { name: 'Raise trash can lid shield', exact: true }).tap()
   assert.equal(await mobile.getByRole('button', { name: 'Lower trash can lid shield', exact: true }).getAttribute('aria-pressed'), 'true')
   assert.equal(await mobile.getByRole('meter', { name: 'Weapon heat' }).isVisible(), true)

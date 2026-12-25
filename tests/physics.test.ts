@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { aimedVelocity, segmentBoxHit, segmentHitsSphere, segmentSphereHit, movementVector } from '../src/physics.ts'
-import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HOSE_RANGE, LEVEL_COUNT, levelRules, MONSTER_TYPES, splashDamage, unlockedWeapon, weaponsForLevel, WEAPONS } from '../src/rules.ts'
+import { aimedVelocity, lobVelocity, segmentBoxHit, segmentHitsSphere, segmentSphereHit, movementVector } from '../src/physics.ts'
+import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, LEVEL_COUNT, levelRules, MONSTER_TYPES, splashDamage, weaponsForLevel } from '../src/rules.ts'
 import { levelAvailable, nextUnbeatenLevel, parseCompletedLevels } from '../src/progress.ts'
 import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from '../src/arena.ts'
 
@@ -46,36 +46,49 @@ test('the first four levels have different settings and strictly tougher freezes
   assert.ok(levelRules(5).frostNeeded > levelRules(4).frostNeeded)
 })
 
-test('weapons provide distinct rapid-fire and area-damage choices', () => {
-  const [classic, flurry, cannon] = WEAPONS
-  assert.ok(flurry.cooldown < classic.cooldown)
-  assert.ok(cannon.damage > classic.damage)
-  assert.ok(cannon.splash > 0)
-  assert.ok(cannon.cooldown > classic.cooldown)
-  assert.ok(cannon.damage / cannon.cooldown > flurry.damage / flurry.cooldown)
-  assert.ok(cannon.damage >= 8)
-})
-
-test('every cleared level adds a unique, stronger weapon while keeping earlier gear', () => {
-  let previousDps = getWeapon('cannon').damage / getWeapon('cannon').cooldown
-  for (let level = 2; level <= LEVEL_COUNT; level++) {
-    const current = weaponsForLevel(level), previous = weaponsForLevel(level - 1)
-    assert.equal(current.length, previous.length + 1)
-    assert.equal(new Set(current.map(weapon => weapon.id)).size, current.length)
-    assert.ok(previous.every(weapon => current.some(item => item.id === weapon.id)))
-    const reward = unlockedWeapon(level)
-    assert.equal(reward.unlockLevel, level)
-    assert.ok(reward.damage * reward.pellets / reward.cooldown > previousDps)
-    previousDps = reward.damage * reward.pellets / reward.cooldown
+test('every level offers only a precise rifle and a high-arc grenade launcher', () => {
+  for (let level = 1; level <= LEVEL_COUNT; level++) {
+    const weapons = weaponsForLevel(level)
+    assert.deepEqual(weapons.map(weapon => weapon.id), ['rifle', 'grenade'])
+    assert.equal(weapons[0].gravity, 0)
+    assert.ok(weapons[0].speed >= 100)
+    assert.ok(weapons[1].gravity > 0 && weapons[1].splash >= 3)
+    assert.ok(weapons[0].range > weapons[1].range)
   }
-  assert.equal(unlockedWeapon(2).name, 'Ice hose')
-  assert.equal(unlockedWeapon(2).mode, 'hose')
-  assert.equal(unlockedWeapon(5).mode, 'beam')
+  assert.ok(getWeapon('rifle').damage >= frostRequired(1, 'puff'))
 })
 
-test('aim assist requires a near-centered target and the hose reaches distant visible monsters', () => {
+test('level rewards improve both weapons without adding more guns or heat cost', () => {
+  for (let level = 2; level <= LEVEL_COUNT; level++) for (const id of ['rifle', 'grenade'] as const) {
+    assert.ok(getWeapon(id, level).damage > getWeapon(id, level - 1).damage)
+    assert.equal(getWeapon(id, level).heat, getWeapon(id, 1).heat)
+  }
   assert.ok(AIM_ASSIST_ANGLE <= Math.PI / 60)
-  assert.ok(HOSE_RANGE >= 24)
+})
+
+test('snow grenades use a high arc and land accurately at short and long ranges', () => {
+  for (const distance of [8, 20, 32]) {
+    const from = { x: 0, y: 1.65, z: 0 }, to = { x: 0, y: .12, z: distance }
+    const weapon = getWeapon('grenade'), velocity = lobVelocity(from, to, weapon.speed, weapon.gravity)!
+    assert.ok(velocity && velocity.y > velocity.z)
+    const time = distance / velocity.z
+    assert.ok(Math.abs(from.y + velocity.y * time - .5 * weapon.gravity * time ** 2 - to.y) < 1e-8)
+    assert.ok(Math.hypot(velocity.x, velocity.y, velocity.z) <= weapon.speed)
+  }
+  assert.equal(lobVelocity({ x: 0, y: 1.65, z: 0 }, { x: 0, y: .12, z: 100 }, 25, 18), null)
+})
+
+test('a high-arc grenade clears a wall that blocks a straight rifle shot', () => {
+  const from = { x: 0, y: 1.65, z: 0 }, to = { x: 0, y: .12, z: 10 }
+  const wall = { min: { x: -2, y: 0, z: 3 }, max: { x: 2, y: 2, z: 4 } }
+  assert.ok(segmentBoxHit(from, to, wall) !== null)
+  const velocity = lobVelocity(from, to, 25, 18)!
+  let previous = from
+  for (let time = .02; time <= 10 / velocity.z; time += .02) {
+    const next = { x: 0, y: from.y + velocity.y * time - 9 * time ** 2, z: velocity.z * time }
+    assert.equal(segmentBoxHit(previous, next, wall, .16), null)
+    previous = next
+  }
 })
 
 test('eight-level campaign has two different bosses at the midpoint and finale', () => {

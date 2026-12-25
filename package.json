@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "test": "node --test tests/*.test.ts",
     "test:browser": "node tests/game.browser.mjs",
-    "test:site": "node tests/site.browser.mjs"
+    "test:site": "node tests/site.browser.mjs",
+    "test:local-browser": "node tests/run-local-browser.mjs"
   },
   "dependencies": {
     "framer-motion": "^12.38.0",

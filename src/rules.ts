@@ -1,30 +1,27 @@
-export type WeaponId = 'snowball' | 'flurry' | 'cannon' | `unlock-${number}`
+export type WeaponId = 'rifle' | 'grenade'
 export type Weapon = {
   id: WeaponId; name: string; key: string; detail: string; cooldown: number; speed: number
-  radius: number; damage: number; splash: number; gravity: number; unlockLevel: number
-  mode: 'ball' | 'hose' | 'shotgun' | 'beam'; pellets: number; color: string; heat: number
-}
-export const WEAPONS: Weapon[] = [
-  { id: 'snowball', name: 'Snowball', key: '1', detail: 'Never overheats · 1 frost', cooldown: .34, speed: 26, radius: .105, damage: 1, splash: 0, gravity: 3.2, unlockLevel: 1, mode: 'ball', pellets: 1, color: '#ffffff', heat: 0 },
-  { id: 'flurry', name: 'Flurry blaster', key: '2', detail: 'Rapid fire · 1 frost', cooldown: .13, speed: 32, radius: .075, damage: 1, splash: 0, gravity: 2.5, unlockLevel: 1, mode: 'ball', pellets: 1, color: '#ffffff', heat: 4 },
-  { id: 'cannon', name: 'Snowball cannon', key: '3', detail: '8 frost · heavy splash', cooldown: .75, speed: 38, radius: .34, damage: 8, splash: 3, gravity: 1.8, unlockLevel: 1, mode: 'ball', pellets: 1, color: '#d6f7ff', heat: 22 },
-]
-
-export function unlockedWeapon(level: number): Weapon {
-  const common = { id: `unlock-${level}` as WeaponId, key: level <= 7 ? String(level + 2) : '', unlockLevel: level, speed: 40, radius: .17, gravity: 0, pellets: 1 }
-  if (level === 2) return { ...common, name: 'Ice hose', detail: 'Short bursts · chilling spray', mode: 'hose', cooldown: .085, damage: 2, splash: 0, color: '#a9f4f2', heat: 4 }
-  if (level === 3) return { ...common, name: 'Shard shotgun', detail: '7 icy shards · 6 frost each', mode: 'shotgun', cooldown: .85, damage: 6, splash: 0, pellets: 7, color: '#b9e6ff', heat: 19 }
-  if (level === 4) return { ...common, name: 'Blizzard orb', detail: '50 frost · enormous blast', mode: 'ball', cooldown: .95, damage: 50, splash: 5, radius: .48, color: '#d7beff', heat: 38 }
-  if (level === 5) return { ...common, name: 'Aurora beam', detail: 'Piercing ray · 9 frost per pulse', mode: 'beam', cooldown: .1, damage: 9, splash: 0, color: '#baf8c8', heat: 6 }
-  return { ...common, name: level === 6 ? 'Avalanche launcher' : `Avalanche Mk ${level - 5}`, detail: `${Math.round(125 * 1.5 ** (level - 6))} frost · use in short bursts`, mode: 'ball', cooldown: .95, damage: Math.round(125 * 1.5 ** (level - 6)), splash: 6 + Math.min(5, level - 6), radius: .6, gravity: .8, color: '#e5d4ff', heat: 48 }
+  radius: number; damage: number; splash: number; gravity: number; tier: number
+  mode: 'direct' | 'lob'; color: string; heat: number; range: number; lifetime: number
 }
 
 export function weaponsForLevel(level: number): Weapon[] {
-  return [...WEAPONS, ...Array.from({ length: Math.max(0, Math.min(LEVEL_COUNT, Math.floor(level)) - 1) }, (_, i) => unlockedWeapon(i + 2))]
+  const tier = Math.max(1, Math.min(LEVEL_COUNT, Math.floor(level))), index = tier - 1
+  const rifleDamage = [7, 10, 16, 24, 34, 48, 64, 84][index]
+  const grenadeDamage = [10, 16, 24, 36, 52, 76, 108, 144][index]
+  return [
+    { id: 'rifle', name: 'Frost Rifle', key: '1', detail: `Mk ${tier} · ${rifleDamage} frost · pinpoint shot`, cooldown: .32, speed: 100, radius: .065, damage: rifleDamage, splash: 0, gravity: 0, tier, mode: 'direct', color: '#d5f6ff', heat: 5.5, range: 85, lifetime: 1.4 },
+    { id: 'grenade', name: 'Snow Grenade Launcher', key: '2', detail: `Mk ${tier} · ${grenadeDamage} frost · high arc`, cooldown: 1, speed: 25, radius: .16, damage: grenadeDamage, splash: 3.2, gravity: 18, tier, mode: 'lob', color: '#d0eaaa', heat: 26, range: 32, lifetime: 5 },
+  ]
 }
 
-export function getWeapon(id: WeaponId): Weapon {
-  return WEAPONS.find(weapon => weapon.id === id) ?? unlockedWeapon(Math.max(2, Number(id.split('-')[1]) || 2))
+export function getWeapon(id: WeaponId, level = 1): Weapon {
+  return weaponsForLevel(level)[id === 'grenade' ? 1 : 0]
+}
+
+export function upgradeForLevel(level: number) {
+  const [rifle, grenade] = weaponsForLevel(level)
+  return { name: `Frost kit Mk ${rifle.tier}`, detail: `Rifle ${rifle.damage} frost · Grenades ${grenade.damage} frost` }
 }
 
 export type MonsterKind = 'puff' | 'hopper' | 'yeti' | 'wizard' | 'boss-yeti' | 'boss-wizard'
@@ -43,11 +40,11 @@ export function frostRequired(level: number, kind: MonsterKind) {
 
 export const LEVEL_COUNT = 8
 export const AIM_ASSIST_ANGLE = Math.PI / 60
-export const HOSE_RANGE = 30
 export const HEAT_CAPACITY = 100
 export const HEAT_GAIN_SCALE = .85
-export const HEAT_RECOVERY = 18
-export const OVERHEAT_RECOVER_AT = 25
+export const HEAT_RECOVERY = 22
+export const HEAT_COOL_DELAY = .25
+export const OVERHEAT_RECOVER_AT = 30
 export function bossForLevel(level: number): MonsterKind | null {
   return level === 4 ? 'boss-yeti' : level === LEVEL_COUNT ? 'boss-wizard' : null
 }

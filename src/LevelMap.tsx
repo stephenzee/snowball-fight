@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { GameState } from './game'
-import { bossForLevel, LEVEL_COUNT, levelRules, MONSTER_TYPES, unlockedWeapon } from './rules'
+import { bossForLevel, LEVEL_COUNT, levelRules, MONSTER_TYPES, upgradeForLevel } from './rules'
 import { levelAvailable } from './progress'
 
 function Landscape({ level }: { level: number }) {
@@ -23,6 +23,6 @@ export default function LevelMap({ state, onStart, onResume, onHome }: { state: 
       </button>
     })}</div>
     <div className="level-map-footer"><span>Color comes back when a level is cleared.</span><div className="map-footer-actions">{state.canResume && <button className="secondary-button" onClick={onHome}>Leave level &amp; go home</button>}<button className="primary-button" onClick={state.canResume ? onResume : onHome}>{state.canResume ? `Resume level ${state.round}` : 'Back to home'} <span aria-hidden="true">→</span></button></div></div>
-    {state.completedLevels.length > 0 && state.completedLevels.length < LEVEL_COUNT && <p className="map-reward-note">Next gear to earn: {unlockedWeapon(Math.min(LEVEL_COUNT, state.completedLevels.length + 2)).name}. Progress saves in this browser.</p>}
+    {state.completedLevels.length > 0 && state.completedLevels.length < LEVEL_COUNT && <p className="map-reward-note">Next weapon upgrade: {upgradeForLevel(Math.min(LEVEL_COUNT, state.completedLevels.length + 2)).name}. Progress saves in this browser.</p>}
   </div></div>
 }
