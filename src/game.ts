@@ -1,6 +1,6 @@
 import { aimedVelocity, grenadeLandingPoint, lobVelocity, movementVector, segmentBoxHit, segmentHitsSphere, segmentSphereHit } from './physics'
 import type { Vec3 } from './physics'
-import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from './arena'
+import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS, SNIPER_HIDE, surfaceHeightAt } from './arena'
 import type { Cover } from './arena'
 import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, HEAT_CAPACITY, HEAT_GAIN_SCALE, HEAT_RECOVERY, HEAT_COOL_DELAY, LEVEL_COUNT, levelRules, MONSTER_TYPES, OVERHEAT_RECOVER_AT, splashDamage, upgradeForLevel, WEAPON_IDS, weaponsForLevel } from './rules'
 import type { MonsterKind, WeaponId } from './rules'
@@ -14,7 +14,7 @@ export type GameState = {
   heat: number; overheated: boolean; outOfRange: boolean
   boss: { name: string; frost: number; max: number; phase: number } | null
   completedLevels: number[]; canResume: boolean
-  shieldRaised: boolean; shieldEnergy: number; shieldBroken: boolean
+  shieldRaised: boolean; shieldEnergy: number; shieldBroken: boolean; elevation: number
 }
 type Monster = { kind: MonsterKind; x: number; z: number; homeX: number; homeZ: number; color: number; phase: number; hits: number; frozen: boolean; freezeTime: number; wobble: number; nextAttack: number; slowUntil: number }
 type Ball = Vec3 & { vx: number; vy: number; vz: number; life: number; owner: 'player' | 'monster'; damage: number; radius: number; splash: number; gravity: number; color?: string; weapon?: WeaponId; trail?: Vec3[] }
@@ -36,7 +36,7 @@ export class SnowGame {
   private canvas: HTMLCanvasElement
   private ctx: CanvasRenderingContext2D
   private onChange: (state: GameState) => void
-  private state: GameState = { mode: 'ready', frozen: 0, total: 6, score: 0, seconds: 0, round: 1, combo: 0, toast: '', muted: false, hearts: 5, weapon: 'rifle', cooldown: 0, autoFire: true, weaponHeat: { rifle: 0, grenade: 0, rocket: 0 }, grenadesInFlight: 0, heat: 0, overheated: false, outOfRange: false, boss: null, completedLevels: [], canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
+  private state: GameState = { mode: 'ready', frozen: 0, total: 6, score: 0, seconds: 0, round: 1, combo: 0, toast: '', muted: false, hearts: 5, weapon: 'rifle', cooldown: 0, autoFire: true, weaponHeat: { rifle: 0, grenade: 0, rocket: 0 }, grenadesInFlight: 0, heat: 0, overheated: false, outOfRange: false, boss: null, completedLevels: [], canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false, elevation: 0 }
   private camera = { x: 0, z: 0, yaw: 0, pitch: 0 }
   private monsters: Monster[] = []
   private balls: Ball[] = []
@@ -222,7 +222,7 @@ export class SnowGame {
 
   private resetLevel(level: number, play = true) {
     const advancing = level > this.state.round
-    this.state = { ...this.state, round: level, total: levelRules(level).total, frozen: 0, seconds: 0, combo: 0, toast: '', mode: play ? 'playing' : 'ready', hearts: 5, cooldown: 0, heat: 0, overheated: false, outOfRange: false, canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false }
+    this.state = { ...this.state, round: level, total: levelRules(level).total, frozen: 0, seconds: 0, combo: 0, toast: '', mode: play ? 'playing' : 'ready', hearts: 5, cooldown: 0, heat: 0, overheated: false, outOfRange: false, canResume: false, shieldRaised: false, shieldEnergy: 100, shieldBroken: false, elevation: 0 }
     if (!weaponsForLevel(level).some(weapon => weapon.id === this.state.weapon)) this.state.weapon = 'rifle'
     if (advancing) { this.state.toast = `Upgraded: ${upgradeForLevel(level).name}!`; this.toastUntil = this.time + 3 }
     this.camera = { x: 0, z: 0, yaw: 0, pitch: 0 }; this.elapsed = 0; this.balls = []; this.particles = []; this.blasts = []; this.state.grenadesInFlight = 0; this.shotTimes = { rifle: -10, grenade: -10, rocket: -10 }; this.temperatures = { rifle: 0, grenade: 0, rocket: 0 }; this.hotWeapons.clear(); this.syncWeaponHeat()
@@ -366,10 +366,10 @@ export class SnowGame {
 
   private launchTrajectory() {
     const weapon = getWeapon(this.state.weapon, this.state.round), target = this.assistedTarget()
-    const origin = { x: this.camera.x + Math.sin(this.camera.yaw) * .35, y: 1.65, z: this.camera.z + Math.cos(this.camera.yaw) * .35 }
+    const origin = { x: this.camera.x + Math.sin(this.camera.yaw) * .35, y: this.eyeHeight(), z: this.camera.z + Math.cos(this.camera.yaw) * .35 }
     const slope = this.camera.pitch / this.focal
     if (weapon.id === 'grenade') {
-      const sightOrigin = { x: this.camera.x, y: 1.65, z: this.camera.z }
+      const sightOrigin = { x: this.camera.x, y: this.eyeHeight(), z: this.camera.z }
       const landing = target ? { x: target.x, y: .05, z: target.z } : grenadeLandingPoint(sightOrigin, this.camera.yaw, slope, weapon.range)
       const velocity = lobVelocity(origin, landing, weapon.speed, weapon.gravity)
       if (velocity) return { origin, velocity }
@@ -386,7 +386,7 @@ export class SnowGame {
   }
 
   private targetVisible(monster: Monster) {
-    const origin = { x: this.camera.x, y: 1.65, z: this.camera.z }, target = this.monsterCenter(monster)
+    const origin = { x: this.camera.x, y: this.eyeHeight(), z: this.camera.z }, target = this.monsterCenter(monster)
     return this.coverContact(origin, target) === null && !this.monsters.some(other => other !== monster && segmentHitsSphere(origin, target, this.monsterCenter(other), .65 * MONSTER_TYPES[other.kind].scale))
   }
 
@@ -399,18 +399,29 @@ export class SnowGame {
     return first
   }
 
+  private eyeHeight() {
+    return surfaceHeightAt(this.camera.x, this.camera.z) + 1.65
+  }
+
   private movePlayer(x: number, z: number) {
     for (const [axis, amount] of [['x', x], ['z', z]] as const) {
-      const from = { x: this.camera.x, y: 0, z: this.camera.z }, to = { ...from, [axis]: from[axis] + amount }
+      const from = { x: this.camera.x, y: surfaceHeightAt(this.camera.x, this.camera.z), z: this.camera.z }
+      const to = { ...from, [axis]: clamp(from[axis] + amount, axis === 'x' ? ARENA_BOUNDS.minX : ARENA_BOUNDS.minZ, axis === 'x' ? ARENA_BOUNDS.maxX : ARENA_BOUNDS.maxZ) }
+      const destinationHeight = surfaceHeightAt(to.x, to.z), canStep = destinationHeight <= from.y + .35
+      to.y = canStep ? destinationHeight : from.y
+      const walkingHeight = canStep ? Math.max(from.y, destinationHeight) : from.y
       let contact: number | null = null
       for (const cover of COVER) {
+        // Floors below the player's feet support walking; walls above the feet remain solid.
+        if (cover.max.y <= walkingHeight + (cover.type === 'ramp' ? .35 : .02)) continue
         const playerBox = { min: { x: cover.min.x - .3, y: cover.min.y - 1.7, z: cover.min.z - .3 }, max: { x: cover.max.x + .3, y: cover.max.y, z: cover.max.z + .3 } }
         const hit = segmentBoxHit(from, to, playerBox)
         if (hit !== null && (contact === null || hit < contact)) contact = hit
       }
       const travel = contact === null ? 1 : Math.max(0, contact - .001)
-      this.camera[axis] = clamp(from[axis] + amount * travel, axis === 'x' ? ARENA_BOUNDS.minX : ARENA_BOUNDS.minZ, axis === 'x' ? ARENA_BOUNDS.maxX : ARENA_BOUNDS.maxZ)
+      this.camera[axis] = from[axis] + (to[axis] - from[axis]) * travel
     }
+    this.state.elevation = surfaceHeightAt(this.camera.x, this.camera.z)
   }
 
   private assistedTarget(ignoreRange = false) {
@@ -420,11 +431,11 @@ export class SnowGame {
     let best: Monster | null = null, bestAngle = Math.cos(AIM_ASSIST_ANGLE)
     for (const monster of this.monsters) {
       if (monster.frozen) continue
-      const center = this.monsterCenter(monster), dx = center.x - this.camera.x, dy = center.y - 1.65, dz = center.z - this.camera.z
+      const center = this.monsterCenter(monster), dx = center.x - this.camera.x, dy = center.y - this.eyeHeight(), dz = center.z - this.camera.z
       const distance = Math.hypot(dx, dy, dz)
       if (distance > (ignoreRange ? 120 : weapon.range)) continue
       const angle = (dx * forward.x + dy * forward.y + dz * forward.z) / (distance * length)
-      const visible = this.targetVisible(monster)
+      const visible = weapon.mode === 'lob' || this.targetVisible(monster)
       if (angle > bestAngle && visible) { best = monster; bestAngle = angle }
     }
     return best
@@ -440,7 +451,7 @@ export class SnowGame {
     for (let i = 0; i < count; i++) {
       const angle = (i - (count - 1) / 2) * .15
       this.balls.push({ x: monster.x, y: height, z: monster.z, vx: (dx * Math.cos(angle) + dz * Math.sin(angle)) / distance * speed,
-        vz: (dz * Math.cos(angle) - dx * Math.sin(angle)) / distance * speed, vy: (1.1 - height) / flight + .5 * gravity * flight,
+        vz: (dz * Math.cos(angle) - dx * Math.sin(angle)) / distance * speed, vy: (this.eyeHeight() - .55 - height) / flight + .5 * gravity * flight,
         gravity, life: Math.min(18, flight + 1), owner: 'monster', damage: type.damage, radius: heavy ? .29 : .14, splash: 0 })
     }
     monster.nextAttack = this.elapsed + rules.attackInterval * type.attack * (phaseTwo ? .6 : 1) + Math.random() * .7
@@ -568,7 +579,7 @@ export class SnowGame {
       if (ball.y < .05 && previous.y > .05) stopTime = Math.min(stopTime, (previous.y - .05) / (previous.y - ball.y))
       let target: Monster | null = null, playerContact = false
       if (ball.owner === 'monster') {
-        const contact = segmentSphereHit(previous, ball, { x: this.camera.x, y: 1.1, z: this.camera.z }, .65)
+        const contact = segmentSphereHit(previous, ball, { x: this.camera.x, y: this.eyeHeight() - .55, z: this.camera.z }, .65)
         if (contact !== null && contact < stopTime) { stopTime = contact; playerContact = true }
       } else for (const monster of this.monsters) {
         const contact = segmentSphereHit(previous, ball, this.monsterCenter(monster), .73 * MONSTER_TYPES[monster.kind].scale + ball.radius)
@@ -630,7 +641,7 @@ export class SnowGame {
     const depth = dx * Math.sin(this.camera.yaw) + dz * Math.cos(this.camera.yaw)
     const side = dx * Math.cos(this.camera.yaw) - dz * Math.sin(this.camera.yaw)
     const scale = this.focal / Math.max(depth, .01)
-    return { x: this.width / 2 + side * scale, y: this.height / 2 + this.camera.pitch + (1.65 - y) * scale, scale, depth }
+    return { x: this.width / 2 + side * scale, y: this.height / 2 + this.camera.pitch + (this.eyeHeight() - y) * scale, scale, depth }
   }
 
   private ellipse(x: number, y: number, rx: number, ry: number, color: string | CanvasGradient) {
@@ -707,8 +718,14 @@ export class SnowGame {
       const reach = Math.hypot(cover.max.x - cover.min.x, cover.max.z - cover.min.z)
       if (center.depth > -reach) objects.push({ depth: center.depth, render: () => this.drawCover(cover) })
     }
+    const rampSign = this.project(SNIPER_HIDE.ramp.minX, 2, SNIPER_HIDE.ramp.maxZ)
+    if (rampSign.depth > 1) objects.push({ depth: rampSign.depth, render: () => {
+      c.save(); c.font = '700 11px sans-serif'; c.textAlign = 'center'
+      c.fillStyle = '#eff9de'; c.fillRect(rampSign.x - 54, rampSign.y - 17, 108, 25)
+      c.fillStyle = '#456b49'; c.fillText('↑ SNIPER HIDE', rampSign.x, rampSign.y); c.restore()
+    } })
     for (const landmark of Object.values(RETREAT_LANDMARKS)) {
-      const p = this.project(landmark.x, 5.3, landmark.z)
+      const p = this.project(landmark.x, landmark.labelY, landmark.z)
       if (p.depth > 3 && p.x > 20 && p.x < w - 20) objects.push({ depth: p.depth, render: () => {
         c.save(); c.textAlign = 'center'; c.font = '700 10px sans-serif'
         const text = `${landmark.name.toUpperCase()} · COVER`, size = c.measureText(text).width
@@ -826,13 +843,13 @@ export class SnowGame {
   }
 
   private drawCover(cover: Cover) {
-    const c = this.ctx, a = cover.min, b = cover.max, ice = cover.type === 'boulder', plane = cover.type === 'plane'
+    const c = this.ctx, a = cover.min, b = cover.max, ice = cover.type === 'boulder', plane = cover.type === 'plane', hide = cover.type === 'hide'
     const vertex = (x: number, y: number, z: number) => ({ x, y, z })
     const faces = [
-      { points: [vertex(a.x, a.y, a.z), vertex(b.x, a.y, a.z), vertex(b.x, b.y, a.z), vertex(a.x, b.y, a.z)], color: ice ? '#b6dce7' : plane ? '#dfe7df' : '#e5f1f1' },
-      { points: [vertex(b.x, a.y, b.z), vertex(a.x, a.y, b.z), vertex(a.x, b.y, b.z), vertex(b.x, b.y, b.z)], color: ice ? '#a3cddf' : plane ? '#d0dfd9' : '#d7e9ed' },
-      { points: [vertex(a.x, a.y, b.z), vertex(a.x, a.y, a.z), vertex(a.x, b.y, a.z), vertex(a.x, b.y, b.z)], color: ice ? '#96c3d7' : plane ? '#b9ceca' : '#c8dfe7' },
-      { points: [vertex(b.x, a.y, a.z), vertex(b.x, a.y, b.z), vertex(b.x, b.y, b.z), vertex(b.x, b.y, a.z)], color: ice ? '#89b9ce' : plane ? '#b0c8c2' : '#c1dbe3' },
+      { points: [vertex(a.x, a.y, a.z), vertex(b.x, a.y, a.z), vertex(b.x, b.y, a.z), vertex(a.x, b.y, a.z)], color: ice ? '#b6dce7' : plane ? '#dfe7df' : hide ? '#a8c6b0' : '#e5f1f1' },
+      { points: [vertex(b.x, a.y, b.z), vertex(a.x, a.y, b.z), vertex(a.x, b.y, b.z), vertex(b.x, b.y, b.z)], color: ice ? '#a3cddf' : plane ? '#d0dfd9' : hide ? '#91b99e' : '#d7e9ed' },
+      { points: [vertex(a.x, a.y, b.z), vertex(a.x, a.y, a.z), vertex(a.x, b.y, a.z), vertex(a.x, b.y, b.z)], color: ice ? '#96c3d7' : plane ? '#b9ceca' : hide ? '#7fa88e' : '#c8dfe7' },
+      { points: [vertex(b.x, a.y, a.z), vertex(b.x, a.y, b.z), vertex(b.x, b.y, b.z), vertex(b.x, b.y, a.z)], color: ice ? '#89b9ce' : plane ? '#b0c8c2' : hide ? '#729b83' : '#c1dbe3' },
       { points: [vertex(a.x, b.y, a.z), vertex(b.x, b.y, a.z), vertex(b.x, b.y, b.z), vertex(a.x, b.y, b.z)], color: ice ? '#e5f5f6' : '#fffef6' },
       { points: [vertex(a.x, a.y, b.z), vertex(b.x, a.y, b.z), vertex(b.x, a.y, a.z), vertex(a.x, a.y, a.z)], color: '#b4ced1' },
     ]
@@ -841,7 +858,7 @@ export class SnowGame {
       return depth(right) - depth(left)
     }).forEach(face => this.worldFace(face.points, face.color))
     const frontZ = this.camera.z < (a.z + b.z) / 2 ? a.z - .01 : b.z + .01
-    if (cover.type === 'fort' || cover.type === 'igloo') {
+    if (cover.type === 'fort' || cover.type === 'igloo' || hide) {
       for (let row = 1; row < 4; row++) {
         const y = a.y + (b.y - a.y) * row / 4
         this.worldFace([vertex(a.x, y, frontZ), vertex(b.x, y, frontZ), vertex(b.x, y + .025, frontZ), vertex(a.x, y + .025, frontZ)], '#bdd6df88')

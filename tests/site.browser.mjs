@@ -17,7 +17,7 @@ try {
   const favicon = await page.locator('link[rel="icon"]').getAttribute('href')
   assert.equal((await page.request.get(new URL(favicon, site).href)).status(), 200)
   await page.getByRole('button', { name: 'Let’s play' }).click()
-  assert.match(await page.locator('.arena-note').innerText(), /broken igloo.*plane/i)
+  assert.match(await page.locator('.arena-note').innerText(), /broken igloo.*plane.*sniper hide/i)
   assert.equal(await page.getByRole('group', { name: 'Choose a weapon', exact: true }).getByRole('button').count(), 3)
   await page.keyboard.press('Digit3')
   assert.equal(await page.getByRole('button', { name: 'Equip Snow Rocket Launcher', exact: true }).getAttribute('aria-pressed'), 'true')

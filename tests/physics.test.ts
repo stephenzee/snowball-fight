@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { aimedVelocity, grenadeLandingPoint, lobVelocity, segmentBoxHit, segmentHitsSphere, segmentSphereHit, movementVector } from '../src/physics.ts'
 import { AIM_ASSIST_ANGLE, bossForLevel, frostRequired, getWeapon, LEVEL_COUNT, levelRules, MONSTER_TYPES, splashDamage, weaponsForLevel } from '../src/rules.ts'
 import { levelAvailable, nextUnbeatenLevel, parseCompletedLevels } from '../src/progress.ts'
-import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } from '../src/arena.ts'
+import { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS, SNIPER_HIDE, surfaceHeightAt } from '../src/arena.ts'
 
 test('a fast snowball hits a monster even when it crosses the whole target between frames', () => {
   assert.equal(segmentHitsSphere({ x: 0, y: 1, z: 0 }, { x: 0, y: 1, z: 12 }, { x: 0, y: 1, z: 6 }, .8), true)
@@ -53,7 +53,7 @@ test('every level offers three distinct weapon roles', () => {
     assert.equal(weapons[0].gravity, 0)
     assert.ok(weapons[0].speed >= 100)
     assert.ok(weapons[1].gravity > 0 && weapons[1].splash >= 3)
-    assert.ok(weapons[0].range > weapons[1].range)
+    assert.ok(weapons[1].range >= 90 && weapons[2].range > weapons[1].range)
   }
   assert.ok(getWeapon('rocket').range > getWeapon('rifle').range)
   assert.ok(getWeapon('rocket').cooldown > getWeapon('grenade').cooldown)
@@ -101,7 +101,7 @@ test('rockets cover 120 metres in a straight flight and trade rate of fire for i
 })
 
 test('snow grenades use a high arc and land accurately at short and long ranges', () => {
-  for (const distance of [8, 20, 32]) {
+  for (const distance of [8, 20, 32, 62, 90]) {
     const from = { x: 0, y: 1.65, z: 0 }, to = { x: 0, y: .12, z: distance }
     const weapon = getWeapon('grenade'), velocity = lobVelocity(from, to, weapon.speed, weapon.gravity)!
     assert.ok(velocity && velocity.y > velocity.z)
@@ -211,4 +211,49 @@ test('the broken igloo has an open entrance, a solid side wall, and an overhead 
   assert.ok(parts.every(part => segmentBoxHit({ x, y: 1.1, z: z + 5 }, { x, y: 1.1, z }, part) === null))
   assert.ok(parts.some(part => segmentBoxHit({ x: x - 8, y: 1.1, z }, { x, y: 1.1, z }, part) !== null))
   assert.ok(parts.some(part => segmentBoxHit({ x, y: 6, z: z - 1 }, { x, y: 1.1, z: z - 1 }, part) !== null))
+})
+
+
+test('grenades reach the rear-cover firing distances with a wider and stronger blast', () => {
+  const oldDamage = [10, 16, 24, 36, 52, 76, 108, 144]
+  for (let level = 1; level <= LEVEL_COUNT; level++) {
+    const grenade = getWeapon('grenade', level)
+    assert.equal(grenade.damage, oldDamage[level - 1] * 1.5)
+    assert.equal(grenade.splash, 6)
+    for (const height of [1.65, 4.65]) {
+      const velocity = lobVelocity({ x: 0, y: height, z: 0 }, { x: 0, y: .05, z: grenade.range }, grenade.speed, grenade.gravity)
+      assert.ok(velocity)
+      const time = grenade.range / velocity.z
+      assert.ok(time < grenade.lifetime)
+      assert.ok(Math.abs(height + velocity.y * time - .5 * grenade.gravity * time ** 2 - .05) < 1e-8)
+    }
+  }
+})
+
+test('the sniper hide is three metres up with a continuous walkable ramp', () => {
+  const h = SNIPER_HIDE, rampX = (h.ramp.minX + h.ramp.maxX) / 2
+  assert.equal(surfaceHeightAt(-17, -35), 3)
+  assert.equal(surfaceHeightAt(rampX, h.ramp.maxZ), 0)
+  assert.equal(surfaceHeightAt(rampX, (h.ramp.maxZ + h.ramp.topZ) / 2), 1.5)
+  assert.equal(surfaceHeightAt(rampX, h.ramp.topZ), 3)
+  assert.equal(surfaceHeightAt(0, 0), 0)
+  assert.equal(surfaceHeightAt(h.minX - .1, -38), 0)
+  assert.ok(COVER.some(part => part.type === 'ramp'))
+})
+
+test('the hide stops frontal and overhead shots while its forward firing position stays open', () => {
+  const parts = COVER.filter(part => part.type === 'hide')
+  const player = { x: -17, y: 4.1, z: -34.5 }
+  assert.ok(parts.some(part => segmentBoxHit({ ...player, z: -20 }, player, part, .14) !== null))
+  assert.ok(parts.some(part => segmentBoxHit({ x: -17, y: 10, z: -38 }, { x: -17, y: 4.1, z: -38 }, part, .14) !== null))
+  assert.ok(parts.every(part => segmentBoxHit({ ...player, y: 4.65 }, { x: -17, y: 1.05, z: 20 }, part, .065) === null))
+  const origin = { ...player, y: 4.65 }, target = { x: -17, y: .05, z: 20 }, grenade = getWeapon('grenade')
+  const velocity = lobVelocity(origin, target, grenade.speed, grenade.gravity)
+  assert.ok(velocity)
+  let previous = origin
+  for (let time = .02; time < 54.5 / velocity.z; time += .02) {
+    const next = { x: -17, y: origin.y + velocity.y * time - .5 * grenade.gravity * time ** 2, z: origin.z + velocity.z * time }
+    assert.ok(parts.every(part => segmentBoxHit(previous, next, part, grenade.radius) === null))
+    previous = next
+  }
 })
