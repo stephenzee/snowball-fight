@@ -31,7 +31,7 @@ try {
   await page.keyboard.press('Space')
   await page.locator('.grenade-feedback').waitFor()
   assert.match(await page.locator('.grenade-feedback').innerText(), /GRENADE AWAY/)
-  assert.match(await page.locator('.aim-guide').innerText(), /Point at the snow/)
+  assert.match(await page.locator('.aim-guide').innerText(), /90 m.*6 m/)
 
   await page.keyboard.press('Digit1')
   await page.keyboard.press('KeyE')
@@ -47,8 +47,8 @@ try {
 
   const checks = await page.evaluate(async () => {
     const { SnowGame } = await import('/src/game.ts')
-    const { frostRequired, MONSTER_TYPES } = await import('/src/rules.ts')
-    const { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS } = await import('/src/arena.ts')
+    const { frostRequired, getWeapon, levelRules, MONSTER_TYPES } = await import('/src/rules.ts')
+    const { ARENA_BOUNDS, COVER, RETREAT_LANDMARKS, SNIPER_HIDE } = await import('/src/arena.ts')
     const canvas = document.createElement('canvas')
     canvas.style.cssText = 'width:1000px;height:700px;position:fixed;left:-9999px'
     document.body.append(canvas)
@@ -225,6 +225,78 @@ try {
     checks.planeStopsEnemyShot = game.state.hearts === 5 && game.balls.length === 0
     game.camera.x = plane.x - 4; game.movePlayer(8, 0)
     checks.planeBodyIsSolid = game.camera.x < plane.x - 1.3
+
+    // Real level-8 shot from behind the deep rear barricade to the final boss.
+    prepare(8)
+    const coveredQueen = game.monsters.find(monster => monster.kind === 'boss-wizard')
+    game.monsters.forEach(monster => { monster.x = monster.homeX = 200; monster.z = monster.homeZ = 200 })
+    coveredQueen.x = coveredQueen.homeX = 0; coveredQueen.z = coveredQueen.homeZ = 25
+    game.camera.x = -1.5; game.camera.z = -37
+    const queenDistance = Math.hypot(coveredQueen.x - game.camera.x, coveredQueen.z - game.camera.z)
+    game.camera.yaw = Math.atan2(coveredQueen.x - game.camera.x, coveredQueen.z - game.camera.z)
+    game.camera.pitch = (game.monsterCenter(coveredQueen).y - game.eyeHeight()) / queenDistance * game.focal
+    game.selectWeapon('rifle')
+    checks.rearBarricadeStillBlocksStraightSight = game.assistedTarget() === null
+    game.selectWeapon('grenade')
+    checks.grenadeCanSelectTargetBehindCover = game.assistedTarget() === coveredQueen && !game.grenadePrediction().blocked
+    game.throwSnowball(); step(4.5)
+    checks.level8CoveredGrenadeDamagesQueen = coveredQueen.hits > 0 && game.state.hearts === 5
+
+    target = prepare(8, 24)
+    target.homeX = target.x = 0
+    const neighbor = game.monsters[1]; neighbor.homeX = neighbor.x = 4.5; neighbor.homeZ = neighbor.z = 24
+    const grenadeKit = getWeapon('grenade', 8)
+    game.frostBlast(0, .05, 24, grenadeKit.damage, grenadeKit.splash)
+    checks.widerBlastHitsSpreadOutMonsters = target.frozen && neighbor.hits > 0
+
+    // Walk the real ramp, turn onto the deck, and descend without a jump or teleport.
+    prepare(8)
+    const rampX = (SNIPER_HIDE.ramp.minX + SNIPER_HIDE.ramp.maxX) / 2
+    game.camera.x = rampX; game.camera.z = -19
+    for (let i = 0; i < 145; i++) game.movePlayer(0, -.1)
+    checks.rampRaisesPlayerView = Math.abs(game.eyeHeight() - 4.65) < .001
+    for (let i = 0; i < 50; i++) game.movePlayer(.1, 0)
+    checks.hideEntranceWalkable = game.camera.x > SNIPER_HIDE.minX + 2 && game.state.elevation === 3
+    for (let i = 0; i < 50; i++) game.movePlayer(-.1, 0)
+    for (let i = 0; i < 145; i++) game.movePlayer(0, .1)
+    checks.rampReturnsToGround = Math.abs(game.eyeHeight() - 1.65) < .001
+    game.camera.x = -17; game.camera.z = -29; game.movePlayer(0, -10)
+    checks.cannotWalkThroughRaisedDeck = game.camera.z > SNIPER_HIDE.maxZ && game.state.elevation === 0
+
+    target = prepare(8, 15); target.x = target.homeX = -17
+    game.camera.x = -17; game.camera.z = -34.5
+    game.camera.pitch = (game.monsterCenter(target).y - game.eyeHeight()) / (target.z - game.camera.z) * game.focal
+    game.selectWeapon('rifle'); game.state.autoFire = true; step(3)
+    checks.rifleFiresFromElevatedHide = target.hits > 0
+    checks.elevatedMuzzleMatchesPlayer = game.eyeHeight() === 4.65 && game.state.elevation === 3
+
+    target = prepare(8, 20); target.x = target.homeX = -17
+    game.camera.x = -17; game.camera.z = -34.5
+    game.camera.pitch = (game.monsterCenter(target).y - game.eyeHeight()) / (target.z - game.camera.z) * game.focal
+    game.selectWeapon('grenade'); game.throwSnowball(); step(4)
+    checks.grenadeClearsHideForwardOpening = target.frozen
+
+    prepare(8); game.camera.x = -17; game.camera.z = -34.5
+    game.balls.push({ ...incoming(-17), y: 4.1, z: -20 }); step(.06)
+    checks.hideFrontWallProtectsPlayer = game.state.hearts === 5 && game.balls.length === 0
+    game.camera.z = -38
+    game.balls.push({ ...incoming(-17), y: 10, z: -38, vx: 0, vy: -500, vz: 0 }); step(.016)
+    checks.hideRoofBlocksOverheadShot = game.state.hearts === 5 && game.balls.length === 0
+    game.camera.z = -34.5
+    game.balls.push({ ...incoming(-17), y: 4.1, z: -33, vz: -100 }); step(.016)
+    checks.exposedElevatedPlayerCanStillBeHit = game.state.hearts === 4
+
+    // The user's balance preference: keep every original level-8 enemy firing rule.
+    prepare(8)
+    const unchangedQueen = game.monsters.find(monster => monster.kind === 'boss-wizard')
+    const random = Math.random; Math.random = () => 0
+    game.balls = []; game.monsterThrow(unchangedQueen)
+    checks.queenNormalFireUnchanged = game.balls.length === 5 && Math.abs(unchangedQueen.nextAttack - game.elapsed - 1.0725) < 1e-8
+    unchangedQueen.hits = frostRequired(8, unchangedQueen.kind) / 2
+    game.balls = []; game.monsterThrow(unchangedQueen)
+    checks.queenEnragedFireUnchanged = game.balls.length === 7 && Math.abs(unchangedQueen.nextAttack - game.elapsed - .6435) < 1e-8
+    checks.level8EnemySpeedUnchanged = Math.abs(levelRules(8).projectileSpeed - 16.1) < 1e-8
+    Math.random = random
 
     game.resetLevel(4); game.state.autoFire = false
     game.monsters.forEach(monster => { monster.nextAttack = Infinity })
